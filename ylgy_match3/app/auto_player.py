@@ -30,10 +30,80 @@ from ..solver import (
 from ..vision import DetectedBoardState, GameLayout, IconBank, detect_board_state
 
 
+def select_turbo_burst_prefix(
+    state: DetectedBoardState,
+    decision: Match3Decision,
+    max_burst: int = 6,
+) -> list[CardNode]:
+    """
+    Choose a safe back-to-back burst prefix of currently-clickable bright cards from
+    `decision.plan_card_ids` that can be clicked at 5-6 clicks/sec without re-scanning
+    in between:
+      - Every card in the burst MUST already be clickable (`card.clickable == True`)
+        with a known screen rect on the current frame.
+      - Simulates the exact 7-slot tray rule; never pushes simulated tray >= 7.
+      - Includes all consecutive steps that complete 3-matches cleanly (up to `max_burst`),
+        and stops before speculative non-completing clicks once a triple has already been
+        queued so newly uncovered layers are scanned cleanly!
+    """
+    if decision.action_kind != SolverActionKind.CLICK_CARD or not decision.plan_card_ids:
+        return []
+
+    id_map = {c.card_id: c for c in state.cards}
+    sim_tray = list(state.tray_types)
+    burst: list[CardNode] = []
+    used_ids = set()
+
+    # Check step-by-step along the planned sequence
+    triples_in_burst = 0
+    last_triple_end = 0
+
+    for cid in decision.plan_card_ids:
+        if len(burst) >= max_burst:
+            break
+        if cid in used_ids:
+            break
+        card = id_map.get(cid)
+        if card is None or not card.clickable or card.rect is None or card.type_id <= 0:
+            break
+
+        # Simulate adding card.type_id into tray
+        tc = sim_tray.count(card.type_id)
+        if tc >= 2:
+            # Completes a 3-match!
+            removed = 0
+            new_tray = []
+            for t in sim_tray:
+                if t == card.type_id and removed < 2:
+                    removed += 1
+                else:
+                    new_tray.append(t)
+            sim_tray = new_tray
+            burst.append(card)
+            used_ids.add(cid)
+            triples_in_burst += 1
+            last_triple_end = len(burst)
+        else:
+            # Would NOT immediately complete a triple; ensure tray stays strictly safe (< 6 after adding,
+            # or allow 6 ONLY if the very next planned bright card completes a triple!)
+            if len(sim_tray) >= TRAY_CAP - 1:
+                break
+            sim_tray.append(card.type_id)
+            burst.append(card)
+            used_ids.add(cid)
+
+    # Trim any trailing speculative clicks after our last completed triple so we re-scan newly revealed cards!
+    if triples_in_burst > 0:
+        return burst[:last_triple_end]
+    # No triple completed in the clickable prefix -> just click the 1st planned card then re-scan newly uncovered card!
+    return burst[:1]
+
+
 class Match3AutoPlayerWorker(QThread):
     """
-    Full-auto closed-loop player with human-like pacing, automatic power-up management
-    (移出 -> 洗牌 -> 撤回), victory/loss detection, and instant F9/mouse-takeover fail-safes.
+    Full-auto closed-loop player with human-like pacing (plus 5-6 clicks/s turbo burst tier),
+    automatic power-up management (移出 -> 洗牌 -> 撤回), victory/loss detection,
+    and instant F9/mouse-takeover fail-safes.
     """
 
     state_updated = pyqtSignal(object, object)  # (DetectedBoardState, Match3Decision)
@@ -50,7 +120,7 @@ class Match3AutoPlayerWorker(QThread):
         icon_bank: IconBank,
         props: PropAvailability,
         auto_props_enabled: bool = True,
-        pace_scale: float = 1.0,  # 0.72=稍快, 1.0=稳健拟人, 1.35=悠闲慢速
+        pace_scale: float = 1.0,  # 0.22=极速5-6次/秒, 0.72=稍快, 1.0=稳健拟人, 1.35=悠闲慢速
         driver: Optional[MouseDriver] = None,
         frame_reader: Optional[Callable[[GameLayout], Optional[np.ndarray]]] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -63,7 +133,8 @@ class Match3AutoPlayerWorker(QThread):
         self._icon_bank = icon_bank
         self._props = PropAvailability(props.move_out, props.undo, props.shuffle)
         self._auto_props_enabled = auto_props_enabled
-        self._pace_scale = max(0.55, min(2.0, float(pace_scale)))
+        self._pace_scale = max(0.18, min(2.0, float(pace_scale)))
+        self._turbo_mode = self._pace_scale <= 0.35
         self._driver: MouseDriver = driver if driver is not None else Win32MouseDriver()
         self._frame_reader = frame_reader if frame_reader is not None else self._default_frame_reader
         self._sleep = sleep_fn
@@ -112,13 +183,24 @@ class Match3AutoPlayerWorker(QThread):
                 return True
             self._sleep(min(0.020, rem))
 
-    def _smooth_click(self, target_x: float, target_y: float) -> bool:
+    def _smooth_click(self, target_x: float, target_y: float, fast_burst: bool = False) -> bool:
         cur_x, cur_y = self._driver.get_cursor_pos()
         dist = math.hypot(target_x - cur_x, target_y - cur_y)
-        dur = (0.11 + 0.065 * math.log2(1.0 + max(1.0, dist) / 36.0)) * self._pace_scale
-        dur = max(0.09, min(0.45, dur * self._rng.uniform(0.88, 1.15)))
+        if fast_burst or self._turbo_mode:
+            # High-speed tier: ~5-6 clicks/sec (165-195ms total per click including move + hold + gap)
+            dur = 0.055 + 0.016 * math.log2(1.0 + max(1.0, dist) / 48.0)
+            dur = max(0.050, min(0.105, dur * self._rng.uniform(0.90, 1.10)))
+            hz = 95.0
+            hold = self._rng.uniform(0.022, 0.036)
+        else:
+            dur = (0.11 + 0.065 * math.log2(1.0 + max(1.0, dist) / 36.0)) * self._pace_scale
+            dur = max(0.09, min(0.45, dur * self._rng.uniform(0.88, 1.15)))
+            hz = 75.0
+            hold = self._rng.uniform(0.042, 0.085)
 
-        waypoints = generate_human_path(float(cur_x), float(cur_y), target_x, target_y, dur, self._rng, is_drag=False)
+        waypoints = generate_human_path(
+            float(cur_x), float(cur_y), target_x, target_y, dur, self._rng, is_drag=False, hz=hz
+        )
         for wx, wy, dt in waypoints:
             if not self._check_failsafe(check_takeover=True):
                 return False
@@ -131,7 +213,7 @@ class Match3AutoPlayerWorker(QThread):
         try:
             self._driver.left_down()
             left_held = True
-            if not self._interruptible_sleep(self._rng.uniform(0.042, 0.085), check_takeover=True):
+            if not self._interruptible_sleep(hold, check_takeover=True):
                 return False
         finally:
             if left_held:
@@ -211,9 +293,10 @@ class Match3AutoPlayerWorker(QThread):
 
         tx, ty, tw, th = local_layout.tray_rect
         px, py, pw, ph = local_layout.playfield_rect
+        poll_dt = 0.065 if self._turbo_mode else 0.11
 
         while self._clock() < deadline:
-            if not self._interruptible_sleep(0.11, check_takeover=True):
+            if not self._interruptible_sleep(poll_dt, check_takeover=True):
                 return None
             cur = self._frame_reader(self._layout)
             if cur is None:
@@ -336,32 +419,57 @@ class Match3AutoPlayerWorker(QThread):
                 stall_streak = 0
             prev_sig = sig
 
-            # Natural human think pause (shorter when continuing an obvious combo, longer on new scan)
-            think_sec = self._rng.uniform(0.16, 0.42) * self._pace_scale
+            # Natural human think pause (near-zero in 5-6 clicks/s turbo tier)
+            if self._turbo_mode:
+                think_sec = self._rng.uniform(0.015, 0.035)
+            else:
+                think_sec = self._rng.uniform(0.16, 0.42) * self._pace_scale
             if not self._interruptible_sleep(think_sec, check_takeover=True):
                 self.aborted.emit(self._abort_reason or "已停止")
                 return
 
             # Execute action
             if dec.action_kind == SolverActionKind.CLICK_CARD and dec.target_card_id is not None:
-                card = next((c for c in abs_state.cards if c.card_id == dec.target_card_id), None)
-                if card is None or card.rect is None:
-                    continue
-                rx, ry, rw, rh = card.rect
-                tx = rx + rw * self._rng.uniform(0.34, 0.66)
-                ty = ry + rh * self._rng.uniform(0.28, 0.58)
-                self.status_changed.emit(
-                    f"第 {clicks + 1} 步 | 卡槽 {len(abs_state.tray_types)}/7 | "
-                    f"亮牌 {abs_state.bright_count} | {dec.reason}"
-                )
-                if not self._smooth_click(tx, ty):
-                    self.aborted.emit(self._abort_reason or "已停止")
-                    return
-                clicks += 1
+                if self._turbo_mode:
+                    burst_cards = select_turbo_burst_prefix(abs_state, dec, max_burst=6)
+                else:
+                    c0 = next((c for c in abs_state.cards if c.card_id == dec.target_card_id), None)
+                    burst_cards = [c0] if (c0 is not None and c0.rect is not None) else []
 
-                # Minimum wait for card fly-in to begin; _wait_for_stable_frame on next loop
-                # automatically waits until fly-in + any 3-match explosion/slide finishes!
-                settle = self._rng.uniform(0.36, 0.50) * max(0.90, min(1.25, self._pace_scale))
+                if not burst_cards:
+                    continue
+
+                if len(burst_cards) > 1:
+                    self.status_changed.emit(
+                        f"🚀 极速连点 {len(burst_cards)} 连击 (第 {clicks + 1}..{clicks + len(burst_cards)} 步) | "
+                        f"卡槽 {len(abs_state.tray_types)}/7 | {dec.reason}"
+                    )
+                else:
+                    self.status_changed.emit(
+                        f"第 {clicks + 1} 步 | 卡槽 {len(abs_state.tray_types)}/7 | "
+                        f"亮牌 {abs_state.bright_count} | {dec.reason}"
+                    )
+
+                for b_idx, card in enumerate(burst_cards):
+                    rx, ry, rw, rh = card.rect
+                    tx = rx + rw * self._rng.uniform(0.35, 0.65)
+                    ty = ry + rh * self._rng.uniform(0.28, 0.56)
+                    if not self._smooth_click(tx, ty, fast_burst=self._turbo_mode):
+                        self.aborted.emit(self._abort_reason or "已停止")
+                        return
+                    clicks += 1
+                    # Inter-click micro-gap inside a burst -> ~165-195ms per click = 5-6 clicks/sec!
+                    if b_idx + 1 < len(burst_cards):
+                        gap = self._rng.uniform(0.055, 0.085)
+                        if not self._interruptible_sleep(gap, check_takeover=True):
+                            self.aborted.emit(self._abort_reason or "已停止")
+                            return
+
+                # Wait for fly-in & any 3-match explosion/slide to settle before next scan!
+                if self._turbo_mode:
+                    settle = self._rng.uniform(0.24, 0.34) if len(burst_cards) == 1 else self._rng.uniform(0.38, 0.52)
+                else:
+                    settle = self._rng.uniform(0.36, 0.50) * max(0.90, min(1.25, self._pace_scale))
                 if not self._interruptible_sleep(settle, check_takeover=True):
                     self.aborted.emit(self._abort_reason or "已停止")
                     return

@@ -64,6 +64,8 @@ class PixelCanvasDriver:
         self.inject_transient_7_at_click = inject_transient_7_at_click
         self._transient_reads_left = 0
         self.transient_injected = False
+        self.click_timestamps = []
+        self._clock_ref = None
         self.last_meta = None
         self.last_frame = None
         self._refresh_frame()
@@ -104,6 +106,8 @@ class PixelCanvasDriver:
     def left_down(self) -> bool:
         self.is_pressed = True
         self.press_cnt += 1
+        if self._clock_ref is not None:
+            self.click_timestamps.append(self._clock_ref.now())
         return True
 
     def left_up(self) -> bool:
@@ -145,7 +149,12 @@ class PixelCanvasDriver:
                 return
 
 
-def test_pixel_to_victory(difficulty: str, seed: int, inject_transient_7: bool = False):
+def test_pixel_to_victory(
+    difficulty: str,
+    seed: int,
+    inject_transient_7: bool = False,
+    pace_scale: float = 1.0,
+):
     game = YangLeGeYangGame.generate(difficulty, seed=seed)
     driver = PixelCanvasDriver(
         game,
@@ -158,12 +167,13 @@ def test_pixel_to_victory(difficulty: str, seed: int, inject_transient_7: bool =
 
     bank = IconBank()
     vclock = VirtualClock()
+    driver._clock_ref = vclock
     worker = Match3AutoPlayerWorker(
         layout=layout,
         icon_bank=bank,
         props=PropAvailability(True, True, True),
         auto_props_enabled=True,
-        pace_scale=1.0,
+        pace_scale=pace_scale,
         driver=driver,
         frame_reader=driver.read_frame,
         sleep_fn=vclock.sleep,
@@ -185,10 +195,24 @@ def test_pixel_to_victory(difficulty: str, seed: int, inject_transient_7: bool =
         assert driver.transient_injected, "Expected transient 7/7 frame to be injected!"
     assert driver.press_cnt == driver.release_cnt and not driver.is_pressed
     clicks, props_u, sim_sec = wins[0]
-    tag = f"{difficulty}+7/7flash" if inject_transient_7 else difficulty
+
+    # Measure intra-burst click frequency for turbo mode
+    burst_info = ""
+    if pace_scale <= 0.35 and len(driver.click_timestamps) >= 3:
+        dts = [
+            driver.click_timestamps[i + 1] - driver.click_timestamps[i]
+            for i in range(len(driver.click_timestamps) - 1)
+        ]
+        burst_dts = [d for d in dts if d < 0.25]
+        assert len(burst_dts) >= 10, f"Expected many turbo bursts, got only {len(burst_dts)}"
+        avg_burst_hz = 1.0 / (sum(burst_dts) / len(burst_dts))
+        burst_info = f", burst_rate={avg_burst_hz:.2f} clicks/s ({len(burst_dts)} burst intervals)"
+        assert 4.8 <= avg_burst_hz <= 6.8, f"Turbo burst rate out of 5-6/s target: {avg_burst_hz:.2f}"
+
+    tag = f"{difficulty}+turbo" if pace_scale <= 0.35 else (f"{difficulty}+7/7flash" if inject_transient_7 else difficulty)
     print(
         f"[Pixel-to-Victory {tag:16s}] WON! total_cards={len(game.cards)}, "
-        f"clicks={clicks}, props={props_u}, icon_clusters={bank.num_types}, sim_time={sim_sec:.1f}s"
+        f"clicks={clicks}, props={props_u}, icon_clusters={bank.num_types}, sim_time={sim_sec:.1f}s{burst_info}"
     )
 
 
@@ -240,8 +264,9 @@ def test_gui_smoke():
 
 def main():
     _app = QApplication(sys.argv)
-    test_pixel_to_victory("level1", seed=1001, inject_transient_7=True)
-    test_pixel_to_victory("medium", seed=2002, inject_transient_7=False)
+    test_pixel_to_victory("level1", seed=1001, inject_transient_7=True, pace_scale=1.0)
+    test_pixel_to_victory("medium", seed=2002, inject_transient_7=False, pace_scale=1.0)
+    test_pixel_to_victory("medium", seed=2002, inject_transient_7=False, pace_scale=0.22)
     test_takeover_failsafe()
     test_gui_smoke()
     print("\nALL MATCH-3 END-TO-END TESTS PASSED 100%!")
