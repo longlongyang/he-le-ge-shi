@@ -31,12 +31,13 @@ class IconDescriptor:
 def _crop_and_extract(
     card_bgr: np.ndarray,
     is_darkened: bool = False,
+    face_only: bool = False,
 ) -> Optional[IconDescriptor]:
     ch, cw = card_bgr.shape[:2]
-    if ch < 16 or cw < 16:
+    if ch < 14 or cw < 14:
         return None
 
-    face_h = int(round(ch * 0.87))
+    face_h = ch if face_only else int(round(ch * 0.87))
     work = card_bgr[:face_h, :].astype(np.float32)
 
     if is_darkened:
@@ -46,9 +47,10 @@ def _crop_and_extract(
             work = np.clip(work * scale, 0.0, 255.0)
     work_u8 = work.astype(np.uint8)
 
-    # Inner icon ROI (slightly generous so +-3px shift stays inside icon region)
-    y0, y1 = int(round(face_h * 0.12)), int(round(face_h * 0.90))
-    x0, x1 = int(round(cw * 0.12)), int(round(cw * 0.88))
+    # Inner icon ROI (slightly inset from card border so +-3px shift stays inside icon)
+    pad = 0.07 if face_only else 0.12
+    y0, y1 = int(round(face_h * pad)), int(round(face_h * (1.0 - pad)))
+    x0, x1 = int(round(cw * pad)), int(round(cw * (1.0 - pad)))
     if y1 <= y0 + 8 or x1 <= x0 + 8:
         return None
 
@@ -154,8 +156,9 @@ class IconBank:
         card_bgr: np.ndarray,
         is_darkened: bool = False,
         allow_create: bool = True,
+        face_only: bool = False,
     ) -> Tuple[int, float]:
-        desc = _crop_and_extract(card_bgr, is_darkened=is_darkened)
+        desc = _crop_and_extract(card_bgr, is_darkened=is_darkened, face_only=face_only)
         if desc is None:
             return 0, 0.0
 

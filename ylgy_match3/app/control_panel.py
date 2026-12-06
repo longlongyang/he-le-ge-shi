@@ -422,16 +422,20 @@ class Match3ControlPanel(QWidget):
                     if lay is not None:
                         return img, self._offset_layout(lay, mx, my), (mx, my)
 
-            # 2. Candidate WeChat Mini-Game windows
+            # 2. Candidate WeChat Mini-Game windows (strictly require valid tray+grass layout!)
+            best_win_cand = None
             for _title, (wx, wy, ww, wh) in find_game_windows():
                 img = capture_region_bgr(wx, wy, ww, wh)
                 if img is None:
                     continue
                 lay = detect_game_layout(img)
-                if lay is not None:
-                    return img, self._offset_layout(lay, wx, wy), (wx, wy)
+                if lay is not None and lay.confidence >= 0.85:
+                    best_win_cand = (img, self._offset_layout(lay, wx, wy), (wx, wy))
+                    break
+            if best_win_cand is not None:
+                return best_win_cand
 
-            # 3. Full virtual desktop
+            # 3. Full virtual desktop auto-scan (finds the game window even if window title is blank!)
             img, (vx, vy, _vw, _vh) = capture_full_screen_bgr()
             if img is None:
                 return None, None, (0, 0)
@@ -556,9 +560,12 @@ class Match3ControlPanel(QWidget):
         if self.is_auto_playing():
             self.stop_auto_play("按 F9 / 按钮停止全自动通关")
             return
-        if self._layout is None:
+        if self._layout is None or (self._last_state is not None and self._last_state.bright_count == 0):
             if not self.scan_and_recommend():
                 return
+        if self._last_state is not None and self._last_state.bright_count == 0:
+            self._lbl_status.setText("未检测到亮牌，请先按 F6 框选【羊了个羊】窗口确认识别成功后再按 F9！")
+            return
         assert self._layout is not None
         self._follow_timer.stop()
 

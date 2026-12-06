@@ -205,6 +205,8 @@ class Match3AutoPlayerWorker(QThread):
         local_layout = self._local_layout()
         clicks = 0
         props_used = 0
+        seen_any_cards = False
+        prev_total_visible = 999
         empty_streak = 0
         stall_streak = 0
         prev_sig = None
@@ -222,8 +224,25 @@ class Match3AutoPlayerWorker(QThread):
             local_state = detect_board_state(img, local_layout, self._icon_bank, detect_dark_peek=True)
             abs_state = self._to_abs_state(local_state)
 
-            # Victory check (2 consecutive empty scans to avoid mid-animation false positive)
+            cur_total_visible = abs_state.bright_count + len(abs_state.tray_types)
+            if cur_total_visible > 0:
+                seen_any_cards = True
+                prev_total_visible = cur_total_visible
+
+            # Victory check: ONLY declare victory if we actually saw cards AND were down to the final <= 3 cards!
             if abs_state.bright_count == 0 and len(abs_state.tray_types) == 0:
+                if not seen_any_cards:
+                    self.state_updated.emit(abs_state, None)
+                    self.aborted.emit(
+                        "未在当前画面检测到任何亮牌！请先按 F6 手动框选【羊了个羊】游戏区域，确认识别后再按 F9"
+                    )
+                    return
+                if prev_total_visible > 4:
+                    self.state_updated.emit(abs_state, None)
+                    self.aborted.emit(
+                        "检测到游戏画面突然消失（可能弹出广告/结算窗或窗口被遮挡），已安全停止"
+                    )
+                    return
                 empty_streak += 1
                 if empty_streak >= 2:
                     self.state_updated.emit(abs_state, None)
