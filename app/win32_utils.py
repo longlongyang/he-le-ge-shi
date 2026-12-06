@@ -49,8 +49,17 @@ VK_F5 = 0x74
 VK_F6 = 0x75
 VK_F7 = 0x76
 VK_F8 = 0x77
+VK_F9 = 0x78
 VK_LEFT = 0x25
 VK_RIGHT = 0x27
+
+INPUT_MOUSE = 0
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+GA_ROOT = 2
 
 
 if IS_WINDOWS:
@@ -91,6 +100,26 @@ if IS_WINDOWS:
             ("bottom", wintypes.LONG),
         ]
 
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUT_UNION)]
+
     # Set proper pointer sizes for 64-bit Windows
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         _GetWindowLongPtr = user32.GetWindowLongPtrW
@@ -105,6 +134,17 @@ if IS_WINDOWS:
     _GetWindowLongPtr.restype = _LONG_PTR
     _SetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int, _LONG_PTR]
     _SetWindowLongPtr.restype = _LONG_PTR
+
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+    user32.WindowFromPoint.argtypes = [POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
 
 
 def enable_dpi_awareness() -> None:
@@ -314,3 +354,60 @@ def unregister_hotkey(hwnd: int, hotkey_id: int) -> None:
         user32.UnregisterHotKey(hwnd, hotkey_id)
     except Exception:
         pass
+
+
+def get_cursor_pos() -> Tuple[int, int]:
+    """Return current physical cursor position (x, y)."""
+    if not IS_WINDOWS:
+        return (0, 0)
+    pt = POINT()
+    if user32.GetCursorPos(ctypes.byref(pt)):
+        return (int(pt.x), int(pt.y))
+    return (0, 0)
+
+
+def _send_mouse_input(dx: int, dy: int, flags: int) -> bool:
+    if not IS_WINDOWS:
+        return False
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
+    sent = user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    return bool(sent == 1)
+
+
+def mouse_move_abs(px: float, py: float, vrect: Optional[Tuple[int, int, int, int]] = None) -> bool:
+    """Move cursor to physical screen pixel (px, py) using Win32 SendInput (multi-monitor safe)."""
+    if not IS_WINDOWS:
+        return False
+    vx, vy, vw, vh = vrect if vrect is not None else get_virtual_screen_rect()
+    nx = int(round((px - vx) * 65535.0 / max(1, vw - 1)))
+    ny = int(round((py - vy) * 65535.0 / max(1, vh - 1)))
+    nx = max(0, min(65535, nx))
+    ny = max(0, min(65535, ny))
+    return _send_mouse_input(nx, ny, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+
+
+def mouse_left_down() -> bool:
+    return _send_mouse_input(0, 0, MOUSEEVENTF_LEFTDOWN)
+
+
+def mouse_left_up() -> bool:
+    return _send_mouse_input(0, 0, MOUSEEVENTF_LEFTUP)
+
+
+def focus_window_at(px: float, py: float) -> bool:
+    """Bring the top-level window underneath physical screen coordinate (px, py) to foreground."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        pt = POINT(int(round(px)), int(round(py)))
+        hwnd = user32.WindowFromPoint(pt)
+        if not hwnd:
+            return False
+        root = user32.GetAncestor(hwnd, GA_ROOT)
+        target = root if root else hwnd
+        return bool(user32.SetForegroundWindow(target))
+    except Exception:
+        return False
+

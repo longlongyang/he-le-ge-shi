@@ -41,6 +41,7 @@ from vision import (
     get_occupancy_mask_fast,
 )
 
+from .auto_player import AutoPlayerWorker
 from .inspector_dialog import BoardInspectorDialog
 from .overlay import BoardOverlayWindow
 from .region_selector import RegionSelectorOverlay
@@ -51,6 +52,7 @@ from .win32_utils import (
     VK_F6,
     VK_F7,
     VK_F8,
+    VK_F9,
     VK_LEFT,
     VK_RIGHT,
     WM_HOTKEY,
@@ -68,6 +70,7 @@ HK_TOGGLE = 1003
 HK_NEXT_F8 = 1004
 HK_NEXT_ALT = 1005
 HK_PREV_ALT = 1006
+HK_AUTO_F9 = 1007
 
 
 class _MSG(ctypes.Structure):
@@ -153,6 +156,8 @@ class ControlPanelWindow(QWidget):
         self._step_idx: int = 0
         self._solve_gen: int = 0
         self._worker: Optional[SolveWorkerThread] = None
+        self._auto_worker: Optional[AutoPlayerWorker] = None
+        self._auto_start_after_solve: bool = False
 
         # Live auto-advance state
         self._last_occ: Optional[np.ndarray] = None
@@ -183,13 +188,15 @@ class ControlPanelWindow(QWidget):
             register_hotkey(hwnd, HK_NEXT_F8, 0, VK_F8)
             register_hotkey(hwnd, HK_NEXT_ALT, MOD_ALT, VK_RIGHT)
             register_hotkey(hwnd, HK_PREV_ALT, MOD_ALT, VK_LEFT)
+            register_hotkey(hwnd, HK_AUTO_F9, 0, VK_F9)
             self._hotkeys_registered = True
 
     def closeEvent(self, event) -> None:
+        self.stop_auto_play("窗口关闭")
         self._live_timer.stop()
         if IS_WINDOWS and self._hotkeys_registered:
             hwnd = int(self.winId())
-            for hk in (HK_SCAN, HK_SELECT, HK_TOGGLE, HK_NEXT_F8, HK_NEXT_ALT, HK_PREV_ALT):
+            for hk in (HK_SCAN, HK_SELECT, HK_TOGGLE, HK_NEXT_F8, HK_NEXT_ALT, HK_PREV_ALT, HK_AUTO_F9):
                 unregister_hotkey(hwnd, hk)
             self._hotkeys_registered = False
         self._overlay.close()
@@ -263,6 +270,24 @@ class ControlPanelWindow(QWidget):
                 background-color: #1e3a34;
                 color: #94a3b8;
             }
+            QPushButton#autoBtn {
+                background-color: #b45309;
+                border-color: #f59e0b;
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 700;
+                padding: 8px 10px;
+            }
+            QPushButton#autoBtn:hover {
+                background-color: #d97706;
+            }
+            QPushButton#autoBtn[running="true"] {
+                background-color: #b91c1c;
+                border-color: #ef4444;
+            }
+            QPushButton#autoBtn[running="true"]:hover {
+                background-color: #dc2626;
+            }
             QPushButton#iconBtn {
                 background-color: transparent;
                 border: none;
@@ -325,6 +350,24 @@ class ControlPanelWindow(QWidget):
         self._btn_scan.setObjectName("primary")
         self._btn_scan.clicked.connect(self.scan_and_solve)
         lay.addWidget(self._btn_scan)
+
+        # Human-paced Auto-Eliminate row
+        auto_row = QHBoxLayout()
+        auto_row.setSpacing(6)
+        self._btn_auto = QPushButton("🤖 拟人自动消除 (F9)")
+        self._btn_auto.setObjectName("autoBtn")
+        self._btn_auto.setProperty("running", False)
+        self._btn_auto.clicked.connect(self.toggle_auto_play)
+        self._combo_pace = QComboBox()
+        self._combo_pace.addItem("⚡ 疾速 40秒", 40.0)
+        self._combo_pace.addItem("🏃 稳健 65秒", 65.0)
+        self._combo_pace.addItem("🧑 拟人 85秒", 85.0)
+        self._combo_pace.addItem("🐢 慢速 100秒", 100.0)
+        self._combo_pace.setCurrentIndex(2)
+        self._combo_pace.setToolTip("目标吃完用时（动态匀减速，确保在倒计时内自然吃完）")
+        auto_row.addWidget(self._btn_auto, 1)
+        auto_row.addWidget(self._combo_pace)
+        lay.addLayout(auto_row)
 
         # Score & current move card
         card = QFrame()
@@ -414,7 +457,7 @@ class ControlPanelWindow(QWidget):
         lay.addLayout(opt2)
 
         # Status bar
-        self._lbl_status = QLabel("就绪 | 全局快捷键: F5识别 F6框选 F7显隐 F8/Alt+→步进")
+        self._lbl_status = QLabel("就绪 | F5识别 F6框选 F7显隐 F8步进 F9自动/急停")
         self._lbl_status.setObjectName("muted")
         self._lbl_status.setWordWrap(True)
         lay.addWidget(self._lbl_status)
@@ -443,8 +486,20 @@ class ControlPanelWindow(QWidget):
             self.start_region_select()
         elif k == Qt.Key.Key_F7:
             self.toggle_overlay()
+        elif k == Qt.Key.Key_F9:
+            self.toggle_auto_play()
+        elif k == Qt.Key.Key_Escape and self.is_auto_playing():
+            self.stop_auto_play("按 ESC 紧急停止")
 
     def _on_global_hotkey(self, hk_id: int) -> None:
+        if hk_id == HK_AUTO_F9:
+            self.toggle_auto_play()
+            return
+        if self.is_auto_playing():
+            # Allow F7 overlay toggle while running; block scan/step hotkeys until stopped
+            if hk_id == HK_TOGGLE:
+                self.toggle_overlay()
+            return
         if hk_id == HK_SCAN:
             self.scan_and_solve()
         elif hk_id == HK_SELECT:
@@ -585,6 +640,7 @@ class ControlPanelWindow(QWidget):
 
         img, abs_board, origin = self._capture_and_detect_board()
         if img is None or abs_board is None:
+            self._auto_start_after_solve = False
             self._btn_scan.setEnabled(True)
             self._lbl_status.setText("未自动找到棋盘！请确保游戏窗口可见，或按 F6 手动框选。")
             return
@@ -607,6 +663,7 @@ class ControlPanelWindow(QWidget):
         rec = self._recognizer.recognize_board(img, local_board)
         n_tiles = int(rec.occupied.sum())
         if n_tiles < 2:
+            self._auto_start_after_solve = False
             self._btn_scan.setEnabled(True)
             self._lbl_status.setText(f"仅识别到 {n_tiles} 个包子，请确认已进入对局或按 F6 重新框选。")
             return
@@ -658,12 +715,114 @@ class ControlPanelWindow(QWidget):
         self._lbl_status.setText(
             f"求解完成 ({result.elapsed_ms:.0f}ms, {eng}){opt} · 理论上限 {result.upper_bound}"
         )
+        if self._auto_start_after_solve:
+            self._auto_start_after_solve = False
+            if len(result.moves) > 0:
+                self.start_auto_play()
 
     def _on_solve_failed(self, err: str, gen_id: int) -> None:
         if gen_id != self._solve_gen:
             return
+        self._auto_start_after_solve = False
         self._btn_scan.setEnabled(True)
         self._lbl_status.setText(f"求解失败：{err}")
+
+    def is_auto_playing(self) -> bool:
+        return self._auto_worker is not None and self._auto_worker.isRunning()
+
+    def _set_auto_ui_running(self, running: bool) -> None:
+        self._btn_auto.setProperty("running", running)
+        self._btn_auto.style().unpolish(self._btn_auto)
+        self._btn_auto.style().polish(self._btn_auto)
+        self._btn_auto.setText("⏹ 急停自动消除 (F9)" if running else "🤖 拟人自动消除 (F9)")
+        self._btn_scan.setEnabled(not running)
+        self._btn_prev.setEnabled(not running)
+        self._btn_next.setEnabled(not running)
+        self._btn_select.setEnabled(not running)
+        self._combo_pace.setEnabled(not running)
+
+    def toggle_auto_play(self) -> None:
+        if self.is_auto_playing():
+            self.stop_auto_play("按 F9 / 按钮停止自动消除")
+            return
+        if self._worker is not None and self._worker.isRunning():
+            # Already solving: start automatically as soon as solve completes
+            self._auto_start_after_solve = True
+            self._lbl_status.setText("正在求解中，完成后将立即开始拟人自动消除...")
+            return
+        if self._board is None or self._result is None or self._step_idx >= len(self._result.moves):
+            # One-key F9 convenience: scan + solve + start auto-play!
+            self._auto_start_after_solve = True
+            self.scan_and_solve()
+            return
+        self.start_auto_play()
+
+    def start_auto_play(self) -> None:
+        if self._board is None or self._result is None or self._step_idx >= len(self._result.moves):
+            return
+        if self.is_auto_playing():
+            return
+        self._live_timer.stop()
+        target_sec = float(self._combo_pace.currentData())
+        verify_ok = self._overlay.is_capture_excluded or not self._overlay.isVisible()
+
+        worker = AutoPlayerWorker(
+            board=self._board,
+            moves=self._result.moves,
+            start_idx=self._step_idx,
+            target_total_sec=target_sec,
+            verify_enabled=verify_ok,
+            parent=self,
+        )
+        worker.step_started.connect(self._on_auto_step_started)
+        worker.step_completed.connect(self._on_auto_step_completed)
+        worker.status_changed.connect(self._lbl_status.setText)
+        worker.finished_auto.connect(self._on_auto_finished)
+        worker.aborted.connect(self._on_auto_aborted)
+        self._auto_worker = worker
+        self._set_auto_ui_running(True)
+        worker.start()
+
+    def stop_auto_play(self, reason: str = "用户停止") -> None:
+        self._auto_start_after_solve = False
+        if self._auto_worker is not None and self._auto_worker.isRunning():
+            self._auto_worker.request_stop(reason)
+            self._auto_worker.wait(1500)
+            self._set_auto_ui_running(False)
+
+    def _on_auto_step_started(self, idx: int) -> None:
+        self._step_idx = idx
+        self._overlay.set_step_index(idx)
+        self._update_hud_labels()
+
+    def _on_auto_step_completed(self, idx: int) -> None:
+        if self._result is not None and idx < len(self._result.moves):
+            if self._expected_occ is not None:
+                for tr, tc, _ in self._result.moves[idx].tiles:
+                    self._expected_occ[tr, tc] = False
+                self._last_occ = self._expected_occ.copy()
+                self._overlay.set_live_occupancy(self._expected_occ)
+        self._step_idx = idx + 1
+        self._overlay.set_step_index(self._step_idx)
+        self._update_hud_labels()
+
+    def _on_auto_finished(self, completed: int, elapsed_sec: float) -> None:
+        self._set_auto_ui_running(False)
+        total = self._result.projected_total if self._result is not None else 0
+        self._lbl_status.setText(
+            f"🎉 自动吃完啦！共完成 {completed} 步，用时 {elapsed_sec:.1f} 秒（总分 {total} 🥟）"
+        )
+        if self._board is not None and self._result is not None:
+            self._live_timer.start()
+
+    def _on_auto_aborted(self, reason: str, next_idx: int) -> None:
+        self._set_auto_ui_running(False)
+        self._step_idx = next_idx
+        self._overlay.set_step_index(next_idx)
+        self._update_hud_labels()
+        self._lbl_status.setText(f"⏹ {reason}")
+        if self._board is not None and self._result is not None:
+            self._live_timer.start()
 
     def _update_hud_labels(self) -> None:
         if self._result is None:
