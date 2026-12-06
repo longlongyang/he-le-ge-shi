@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.obj
+*.exp
+*.lib
+*.pdb
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
