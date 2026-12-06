@@ -44,7 +44,14 @@ class VirtualClock:
 class PixelCanvasDriver:
     """Routes simulated mouse clicks directly onto a rendered YangLeGeYangGame frame."""
 
-    def __init__(self, game: YangLeGeYangGame, width: int = 450, height: int = 860, hijack_tick: int = -1):
+    def __init__(
+        self,
+        game: YangLeGeYangGame,
+        width: int = 450,
+        height: int = 860,
+        hijack_tick: int = -1,
+        inject_transient_7_at_click: int = -1,
+    ):
         self.game = game
         self.width = width
         self.height = height
@@ -54,6 +61,9 @@ class PixelCanvasDriver:
         self.release_cnt = 0
         self.ticks = 0
         self.hijack_tick = hijack_tick
+        self.inject_transient_7_at_click = inject_transient_7_at_click
+        self._transient_reads_left = 0
+        self.transient_injected = False
         self.last_meta = None
         self.last_frame = None
         self._refresh_frame()
@@ -63,6 +73,19 @@ class PixelCanvasDriver:
 
     def read_frame(self, _layout: GameLayout):
         self._refresh_frame()
+        # Simulate a transient 7-card tray animation frame right after a click,
+        # which then clears back down once the 3-match animation settles!
+        if self._transient_reads_left > 0:
+            self._transient_reads_left -= 1
+            fake = self.last_frame.copy()
+            tx, ty, tw, th = self.last_meta["tray_rect"]
+            cw, ch = self.last_meta["card_size"]
+            slot_step = tw / 7.0
+            for s_idx in range(7):
+                sx = int(round(tx + s_idx * slot_step + (slot_step - cw) * 0.5))
+                sy = int(round(ty + (th - ch) * 0.5))
+                YangLeGeYangGame._draw_card(fake, sx, sy, cw, ch, (s_idx % 3) + 1, bright=True)
+            return fake
         return self.last_frame
 
     def get_cursor_pos(self):
@@ -111,12 +134,25 @@ class PixelCanvasDriver:
             rx, ry, rw, rh = c["rect"]
             if rx <= x <= rx + rw and ry <= y <= ry + rh:
                 self.game.click_card(c["card_id"])
+                if (
+                    self.inject_transient_7_at_click > 0
+                    and self.game.clicks == self.inject_transient_7_at_click
+                    and not self.transient_injected
+                ):
+                    self.transient_injected = True
+                    # Stay transiently 7/7 for the first 2 reads (triggers 7/7 debounce), then settle cleanly!
+                    self._transient_reads_left = 2
                 return
 
 
-def test_pixel_to_victory(difficulty: str, seed: int):
+def test_pixel_to_victory(difficulty: str, seed: int, inject_transient_7: bool = False):
     game = YangLeGeYangGame.generate(difficulty, seed=seed)
-    driver = PixelCanvasDriver(game, width=450, height=860)
+    driver = PixelCanvasDriver(
+        game,
+        width=450,
+        height=860,
+        inject_transient_7_at_click=4 if inject_transient_7 else -1,
+    )
     layout = detect_game_layout(driver.last_frame)
     assert layout is not None, "Failed to detect layout on initial rendered frame"
 
@@ -145,10 +181,13 @@ def test_pixel_to_victory(difficulty: str, seed: int):
     assert not aborts, f"[{difficulty}] Unexpected abort: {aborts}"
     assert len(wins) == 1, f"[{difficulty}] Expected victory!"
     assert game.is_won(), f"[{difficulty}] Game not actually won!"
+    if inject_transient_7:
+        assert driver.transient_injected, "Expected transient 7/7 frame to be injected!"
     assert driver.press_cnt == driver.release_cnt and not driver.is_pressed
     clicks, props_u, sim_sec = wins[0]
+    tag = f"{difficulty}+7/7flash" if inject_transient_7 else difficulty
     print(
-        f"[Pixel-to-Victory {difficulty:8s}] WON! total_cards={len(game.cards)}, "
+        f"[Pixel-to-Victory {tag:16s}] WON! total_cards={len(game.cards)}, "
         f"clicks={clicks}, props={props_u}, icon_clusters={bank.num_types}, sim_time={sim_sec:.1f}s"
     )
 
@@ -201,8 +240,8 @@ def test_gui_smoke():
 
 def main():
     _app = QApplication(sys.argv)
-    test_pixel_to_victory("level1", seed=1001)
-    test_pixel_to_victory("medium", seed=2002)
+    test_pixel_to_victory("level1", seed=1001, inject_transient_7=True)
+    test_pixel_to_victory("medium", seed=2002, inject_transient_7=False)
     test_takeover_failsafe()
     test_gui_smoke()
     print("\nALL MATCH-3 END-TO-END TESTS PASSED 100%!")

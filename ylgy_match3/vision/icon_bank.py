@@ -124,10 +124,12 @@ class IconBank:
         self,
         match_threshold: float = 0.78,
         dark_match_threshold: float = 0.70,
-        max_types: int = 32,
+        tray_match_threshold: float = 0.66,
+        max_types: int = 18,
     ):
         self.match_threshold = match_threshold
         self.dark_match_threshold = dark_match_threshold
+        self.tray_match_threshold = tray_match_threshold
         self.max_types = max_types
         self._protos: List[_IconPrototype] = []
 
@@ -157,6 +159,7 @@ class IconBank:
         is_darkened: bool = False,
         allow_create: bool = True,
         face_only: bool = False,
+        is_tray: bool = False,
     ) -> Tuple[int, float]:
         desc = _crop_and_extract(card_bgr, is_darkened=is_darkened, face_only=face_only)
         if desc is None:
@@ -170,10 +173,16 @@ class IconBank:
                 best_sim = sim
                 best_tid = p.type_id
 
-        thresh = self.dark_match_threshold if is_darkened else self.match_threshold
+        if is_darkened:
+            thresh = self.dark_match_threshold
+        elif is_tray:
+            thresh = self.tray_match_threshold
+        else:
+            thresh = self.match_threshold
 
         if best_tid > 0 and best_sim >= thresh:
-            if not is_darkened and best_sim >= 0.88:
+            # Never mutate prototypes from darkened or tray cards (keeps prototypes razor sharp!)
+            if not is_darkened and not is_tray and best_sim >= 0.88:
                 p = self._protos[best_tid - 1]
                 alpha = 1.0 / min(p.count + 1, 10)
                 p.bgr_32 = (1.0 - alpha) * p.bgr_32 + alpha * desc.bgr_32
@@ -184,6 +193,11 @@ class IconBank:
                 if hn > 1e-5:
                     p.color_hist = h / hn
                 p.count += 1
+            return best_tid, float(best_sim)
+
+        # For tray cards: every card in the tray came from the playfield — avoid creating phantom clusters
+        # if we already have prototypes and there is a reasonable visual match!
+        if is_tray and best_tid > 0 and best_sim >= 0.55 and len(self._protos) >= 3:
             return best_tid, float(best_sim)
 
         if allow_create and not is_darkened and len(self._protos) < self.max_types:

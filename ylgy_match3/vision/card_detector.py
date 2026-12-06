@@ -269,7 +269,11 @@ def _extract_tray_card_face(
     hsv = cv2.cvtColor(nom, cv2.COLOR_BGR2HSV)
     # Bright cream card face inside dark-grey OR brown tray
     cream = (hsv[:, :, 2] >= 195) & (hsv[:, :, 1] <= 86)
-    if float(cream.mean()) < 0.20:
+    cream_mean = float(cream.mean())
+    if cream_mean < 0.24:
+        return None
+    # Reject uniform bright white 3-match explosion flash (a real card has an icon with color/contrast inside!)
+    if cream_mean > 0.94 and float(nom.std()) < 16.0:
         return None
 
     # Search slightly padded window around slot to snap tightly to the exact cream card face
@@ -418,7 +422,9 @@ def detect_board_state(
     for s_rect in refined_layout.slot_rects:
         face_patch = _extract_tray_card_face(img_bgr, s_rect)
         if face_patch is not None:
-            tid, _conf = icon_bank.classify_card(face_patch, is_darkened=False, allow_create=True, face_only=True)
+            tid, _conf = icon_bank.classify_card(
+                face_patch, is_darkened=False, allow_create=True, face_only=True, is_tray=True
+            )
             slot_occ.append(True)
             if tid > 0:
                 tray_types.append(tid)

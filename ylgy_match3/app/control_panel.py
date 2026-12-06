@@ -560,9 +560,12 @@ class Match3ControlPanel(QWidget):
         if self.is_auto_playing():
             self.stop_auto_play("按 F9 / 按钮停止全自动通关")
             return
-        if self._layout is None or (self._last_state is not None and self._last_state.bright_count == 0):
-            if not self.scan_and_recommend():
-                return
+        # Reset stale icon bank if it ever grew bloated from a previous round
+        if self._icon_bank.num_types > 16:
+            self._icon_bank.reset()
+        # Always re-locate window & verify fresh board state before starting auto-play
+        if not self.scan_and_recommend():
+            return
         if self._last_state is not None and self._last_state.bright_count == 0:
             self._lbl_status.setText("未检测到亮牌，请先按 F6 框选【羊了个羊】窗口确认识别成功后再按 F9！")
             return

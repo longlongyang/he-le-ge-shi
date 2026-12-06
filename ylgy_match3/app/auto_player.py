@@ -189,6 +189,44 @@ class Match3AutoPlayerWorker(QThread):
             dark_count=local_state.dark_count,
         )
 
+    def _wait_for_stable_frame(
+        self,
+        local_layout: GameLayout,
+        min_wait_sec: float = 0.0,
+        max_wait_sec: float = 1.45,
+    ) -> Optional[np.ndarray]:
+        """
+        Wait until card fly-in, 3-match explosion flash, and tray slide-left animations
+        have completely settled (2 consecutive frames 110ms apart have mean diff < 1.6).
+        Prevents both blurry mid-animation icon pollution and false 7/7 aborts!
+        """
+        if min_wait_sec > 0.0:
+            if not self._interruptible_sleep(min_wait_sec, check_takeover=True):
+                return None
+
+        deadline = self._clock() + max(0.25, max_wait_sec)
+        prev = self._frame_reader(self._layout)
+        if prev is None:
+            return None
+
+        tx, ty, tw, th = local_layout.tray_rect
+        px, py, pw, ph = local_layout.playfield_rect
+
+        while self._clock() < deadline:
+            if not self._interruptible_sleep(0.11, check_takeover=True):
+                return None
+            cur = self._frame_reader(self._layout)
+            if cur is None:
+                return None
+            if cur.shape == prev.shape:
+                # Check both playfield and tray stability (tray is especially sensitive to 3-match clear!)
+                t_diff = float(np.abs(cur[ty:ty + th, tx:tx + tw].astype(np.int16) - prev[ty:ty + th, tx:tx + tw].astype(np.int16)).mean())
+                p_diff = float(np.abs(cur[py:py + ph, px:px + pw].astype(np.int16) - prev[py:py + ph, px:px + pw].astype(np.int16)).mean())
+                if t_diff < 1.3 and p_diff < 1.8:
+                    return cur
+            prev = cur
+        return prev
+
     def run(self) -> None:
         t_start = self._clock()
         cx, cy, cw, ch = self._layout.canvas_rect
@@ -208,6 +246,7 @@ class Match3AutoPlayerWorker(QThread):
         seen_any_cards = False
         prev_total_visible = 999
         empty_streak = 0
+        full_tray_streak = 0
         stall_streak = 0
         prev_sig = None
 
@@ -216,9 +255,12 @@ class Match3AutoPlayerWorker(QThread):
                 self.aborted.emit(self._abort_reason or "已停止")
                 return
 
-            img = self._frame_reader(self._layout)
+            img = self._wait_for_stable_frame(local_layout, min_wait_sec=0.0, max_wait_sec=1.35)
             if img is None:
-                self.aborted.emit("截屏失败，已停止自动通关")
+                if self._stop_event.is_set():
+                    self.aborted.emit(self._abort_reason or "已停止")
+                else:
+                    self.aborted.emit("截屏失败，已停止自动通关")
                 return
 
             local_state = detect_board_state(img, local_layout, self._icon_bank, detect_dark_peek=True)
@@ -229,7 +271,7 @@ class Match3AutoPlayerWorker(QThread):
                 seen_any_cards = True
                 prev_total_visible = cur_total_visible
 
-            # Victory check: ONLY declare victory if we actually saw cards AND were down to the final <= 3 cards!
+            # Victory check: ONLY declare victory if we actually saw cards AND were down to the final <= 4 cards!
             if abs_state.bright_count == 0 and len(abs_state.tray_types) == 0:
                 if not seen_any_cards:
                     self.state_updated.emit(abs_state, None)
@@ -254,11 +296,20 @@ class Match3AutoPlayerWorker(QThread):
                 continue
             empty_streak = 0
 
-            # Loss check: tray full 7/7
+            # Loss check: debounce 7/7 across 2 settled checks (~0.75s apart) because
+            # completing a 3-match with the 7th card briefly occupies slot 7 during clear animation!
             if len(abs_state.tray_types) >= TRAY_CAP:
+                full_tray_streak += 1
+                if full_tray_streak < 2:
+                    self.status_changed.emit("检测到卡槽 7/7，等待三消动画结算复核...")
+                    if not self._interruptible_sleep(0.70, check_takeover=True):
+                        self.aborted.emit(self._abort_reason or "已停止")
+                        return
+                    continue
                 self.state_updated.emit(abs_state, None)
                 self.aborted.emit("卡槽已满 (7/7)，本局结束，已自动停止")
                 return
+            full_tray_streak = 0
 
             # Decide next best action with C++17 strategic lookahead solver
             eff_props = self._props if self._auto_props_enabled else PropAvailability(False, False, False)
@@ -308,8 +359,9 @@ class Match3AutoPlayerWorker(QThread):
                     return
                 clicks += 1
 
-                # Wait for card fly-in & possible 3-match clear animation to settle cleanly!
-                settle = self._rng.uniform(0.42, 0.60) * min(1.25, self._pace_scale)
+                # Minimum wait for card fly-in to begin; _wait_for_stable_frame on next loop
+                # automatically waits until fly-in + any 3-match explosion/slide finishes!
+                settle = self._rng.uniform(0.36, 0.50) * max(0.90, min(1.25, self._pace_scale))
                 if not self._interruptible_sleep(settle, check_takeover=True):
                     self.aborted.emit(self._abort_reason or "已停止")
                     return
