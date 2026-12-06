@@ -88,6 +88,7 @@ class YangLeGeYangGame:
           - 'medium':      90 cards, 10 types, 5 layers + 2 blind stacks of 6
           - 'level2_hard': 144 cards, 12 types, 7 overlapping pyramid layers + 2 blind stacks of 10
           - 'hell':        180 cards, 14 types, 9 overlapping pyramid layers + 2 blind stacks of 12
+          - 'level2_villa': 186 cards, 14 types, 11-layer deep central villa + 2x14 blind stacks + 18 shallow bottom resource cards (true daily Level 2!)
         """
         rng = random.Random(seed)
         positions: List[Tuple[float, float, int, CardZone]] = []
@@ -98,6 +99,41 @@ class YangLeGeYangGame:
                 for r in range(3):
                     for c in range(3):
                         positions.append((2.0 + c * 1.08, 1.8 + r * 1.08, layer, CardZone.MAIN))
+        elif difficulty == "level2_villa":
+            # Authentic daily Level 2 ("大别墅"):
+            #   - 2 tall side blind stacks (12 cards each = 24) -> initial Resource Zone, dynamically promoted mid-late game
+            #   - 12 flat non-overlapping outer/bottom shallow resource cards -> initial Resource Zone (virtual extra tray!)
+            #   - 150-card 8-layer staggered central overlapping villa -> initial Clear Zone (待消区)
+            num_types = 14
+            # 1) Left & right tall blind stacks (12 cards each = 24)
+            for k in range(12):
+                positions.append((0.25 + k * 0.04, 6.40, k, CardZone.BLIND_LEFT))
+                positions.append((5.75 - k * 0.04, 6.40, k, CardZone.BLIND_RIGHT))
+            # 2) Shallow flat resource ring (12 non-overlapping layer-0 cards sitting on open grass -> SHALLOW_RES!)
+            for c_i in range(4):
+                positions.append((1.48 + c_i * 1.00, 6.40, 0, CardZone.MAIN))
+                positions.append((1.48 + c_i * 1.00, 5.42, 0, CardZone.MAIN))
+            for r_i in range(2):
+                positions.append((0.25, 5.20 - r_i * 1.02, 0, CardZone.MAIN))
+                positions.append((5.75, 5.20 - r_i * 1.02, 0, CardZone.MAIN))
+            # 3) Deep 8-layer staggered central villa (150 cards, spacing >= 0.96 -> ~18-22 clickable MAIN cards!)
+            target_total = 186
+            layer_idx = 0
+            while len(positions) < target_total:
+                offset = 0.5 if (layer_idx % 2 == 1) else 0.0
+                cand = []
+                for r in range(5):
+                    for c in range(5):
+                        gx = 1.18 + c * 0.95 + offset * 0.48
+                        gy = 0.25 + r * 0.95 + offset * 0.48
+                        if gx <= 4.78 and gy <= 4.45:
+                            cand.append((gx, gy))
+                rng.shuffle(cand)
+                cap = 22 if layer_idx < 4 else (18 if layer_idx < 7 else 14)
+                take = min(len(cand), target_total - len(positions), cap)
+                for gx, gy in cand[:take]:
+                    positions.append((gx, gy, layer_idx, CardZone.MAIN))
+                layer_idx += 1
         else:
             if difficulty == "medium":
                 num_types, n_layers, blind_each, target_total = 10, 5, 6, 90
@@ -279,29 +315,78 @@ class YangLeGeYangGame:
         alive = [c for c in self.cards if c.alive]
         clickable_ids = {c.card_id for c in alive if len(bmap[c.card_id]) == 0}
 
-        # Count how many hidden/alive cards sit beneath each clickable card (approximate visual stack height)
+        # Count how many hidden/alive cards sit directly beneath each clickable card (observable stack height!)
         under_count: Dict[int, int] = {c.card_id: 0 for c in alive}
         for c in alive:
             for bid in bmap[c.card_id]:
                 under_count[bid] = under_count.get(bid, 0) + 1
 
+        # Observable stack height of left/right blind stacks (players can see the card-edge stripes!)
+        blind_l_rem = sum(1 for c in alive if c.zone == CardZone.BLIND_LEFT)
+        blind_r_rem = sum(1 for c in alive if c.zone == CardZone.BLIND_RIGHT)
+        main_clickable = [c for c in alive if c.card_id in clickable_ids and c.zone == CardZone.MAIN]
+        deep_main_clickable = [c for c in main_clickable if under_count.get(c.card_id, 0) > 0 or c.layer >= 2]
+        max_main_layer = max((c.layer for c in main_clickable), default=0)
+
+        # Dynamic Role Switching ("待消区 vs 资源区" 动态变换!):
+        # - Early game (deep central towers tall): blind stacks & flat layer-0 cards stay in 资源区 (conserved!).
+        # - Mid-late game (central tower shrinks down while a blind stack is still tall):
+        #   dynamically PROMOTE tall blind stack(s) into 待消区 (MAIN) so they chip down in parallel
+        #   (preventing a fatal endgame where only two narrow blind chimneys remain!),
+        #   while flattened main cards dynamically DEMOTE to 资源区 (SHALLOW_RES)!
+        promote_blind_l = (
+            blind_l_rem >= 4
+            and (
+                max_main_layer <= 2
+                or len(deep_main_clickable) <= 5
+                or (max_main_layer <= 4 and blind_l_rem >= max_main_layer + 5)
+            )
+        )
+        promote_blind_r = (
+            blind_r_rem >= 4
+            and (
+                max_main_layer <= 2
+                or len(deep_main_clickable) <= 5
+                or (max_main_layer <= 4 and blind_r_rem >= max_main_layer + 5)
+            )
+        )
+
         nodes: List[CardNode] = []
         included_ids = set()
 
-        # 1. All clickable bright cards
+        # 1. All clickable bright cards with dynamic Clear-Zone vs Resource-Zone assignment
         for c in alive:
             if c.card_id in clickable_ids:
                 included_ids.add(c.card_id)
-                # Central main-pile cards & cards directly covering lower cards get depth bonus
-                center_dist = math.hypot(c.x - 3.0, c.y - 2.8)
-                depth_b = max(0.0, 2.2 - 0.35 * center_dist) if c.zone == CardZone.MAIN else 0.0
-                if under_count.get(c.card_id, 0) > 0:
-                    depth_b += 0.85 * min(3, under_count[c.card_id])
+                uc = under_count.get(c.card_id, 0)
+
+                if c.zone == CardZone.BUFFER:
+                    eff_zone = CardZone.BUFFER
+                    depth_b = 0.0
+                elif c.zone == CardZone.BLIND_LEFT:
+                    eff_zone = CardZone.MAIN if promote_blind_l else CardZone.BLIND_LEFT
+                    depth_b = min(3.2, 1.0 + 0.18 * blind_l_rem) if promote_blind_l else 0.0
+                elif c.zone == CardZone.BLIND_RIGHT:
+                    eff_zone = CardZone.MAIN if promote_blind_r else CardZone.BLIND_RIGHT
+                    depth_b = min(3.2, 1.0 + 0.18 * blind_r_rem) if promote_blind_r else 0.0
+                else:
+                    # MAIN card: if sitting completely flat (layer == 0 & uc == 0) while deep towers exist -> SHALLOW_RES!
+                    if uc == 0 and c.layer == 0 and (max_main_layer >= 2 or promote_blind_l or promote_blind_r):
+                        eff_zone = CardZone.SHALLOW_RES
+                        depth_b = 0.0
+                    elif uc == 0 and c.layer <= 1 and max_main_layer >= 4:
+                        eff_zone = CardZone.SHALLOW_RES
+                        depth_b = 0.0
+                    else:
+                        eff_zone = CardZone.MAIN
+                        center_dist = math.hypot(c.x - 3.0, c.y - 2.6)
+                        depth_b = min(3.8, max(0.0, 1.6 - 0.25 * center_dist) + 0.70 * min(3, uc) + 0.18 * c.layer)
+
                 nodes.append(
                     CardNode(
                         card_id=c.card_id,
                         type_id=c.type_id,
-                        zone=c.zone,
+                        zone=eff_zone,
                         depth_bonus=depth_b,
                         blockers=[],
                         clickable=True,

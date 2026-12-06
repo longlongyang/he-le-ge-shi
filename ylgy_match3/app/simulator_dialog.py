@@ -148,8 +148,9 @@ class Match3SimulatorDialog(QDialog):
         self._combo_diff.addItem("第一关 (18张)", "level1")
         self._combo_diff.addItem("中等难度 (90张/5层)", "medium")
         self._combo_diff.addItem("第二关困难 (144张/7层)", "level2_hard")
+        self._combo_diff.addItem("真实大别墅 (186张/11层+盲盒)", "level2_villa")
         self._combo_diff.addItem("地狱难度 (180张/9层)", "hell")
-        self._combo_diff.setCurrentIndex(2)
+        self._combo_diff.setCurrentIndex(3)
         btn_new = QPushButton("新开一局")
         btn_new.clicked.connect(self._new_sim_game)
         btn_step = QPushButton("AI 走一步")
@@ -226,7 +227,7 @@ class Match3SimulatorDialog(QDialog):
             return
 
         nodes, tray = self._game.observe_fog_of_war()
-        dec = decide_next_action(nodes, tray, props=self._game.props, max_depth=9, beam_width=320, time_limit_ms=20)
+        dec = decide_next_action(nodes, tray, props=self._game.props, max_depth=10, beam_width=320, time_limit_ms=30)
 
         msg = dec.reason
         if dec.action_kind == SolverActionKind.CLICK_CARD and dec.target_card_id is not None:
@@ -302,7 +303,7 @@ class Match3SimulatorDialog(QDialog):
             return
         bank = IconBank()
         state = detect_board_state(img_bgr, layout, bank, detect_dark_peek=True)
-        dec = decide_next_action(state.cards, state.tray_types, props=PropAvailability(), max_depth=9, beam_width=360, time_limit_ms=30)
+        dec = decide_next_action(state.cards, state.tray_types, props=PropAvailability(), max_depth=10, beam_width=340, time_limit_ms=35)
         vis = _draw_cv_annotations(img_bgr, state, dec)
 
         # Crop to canvas for clean display

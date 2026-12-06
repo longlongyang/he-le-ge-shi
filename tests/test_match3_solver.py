@@ -15,7 +15,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from ylgy_match3.simulator import YangLeGeYangGame
-from ylgy_match3.solver import PropAvailability, SolverActionKind, decide_next_action
+from ylgy_match3.solver import CardNode, CardZone, PropAvailability, SolverActionKind, decide_next_action
 
 
 def play_greedy(game: YangLeGeYangGame, use_props: bool = True) -> tuple:
@@ -61,7 +61,7 @@ def play_ai(game: YangLeGeYangGame, use_props: bool = True) -> tuple:
             break
         nodes, tray = game.observe_fog_of_war()
         props = game.props if use_props else PropAvailability(False, False, False)
-        dec = decide_next_action(nodes, tray, props=props, max_depth=8, beam_width=240, time_limit_ms=12)
+        dec = decide_next_action(nodes, tray, props=props, max_depth=10, beam_width=320, time_limit_ms=35)
         step_times.append(dec.elapsed_ms)
 
         if dec.action_kind == SolverActionKind.CLICK_CARD and dec.target_card_id is not None:
@@ -110,12 +110,67 @@ def bench_level(difficulty: str, n_games: int):
     )
 
 
+def test_dynamic_clear_vs_resource_conservation():
+    """Verify the 4 core laws of Dynamic '待消区 vs 资源区' strategy."""
+    # Law 1: When tray is healthy, strictly prefer pure 待消区 (MAIN) triple over 资源区 triple!
+    cards_1 = [
+        CardNode(0, 1, CardZone.SHALLOW_RES, 0.0, [], clickable=True),
+        CardNode(1, 1, CardZone.SHALLOW_RES, 0.0, [], clickable=True),
+        CardNode(2, 1, CardZone.BLIND_LEFT, 0.0, [], clickable=True),
+        CardNode(3, 2, CardZone.MAIN, 2.5, [], clickable=True),
+        CardNode(4, 2, CardZone.MAIN, 2.5, [], clickable=True),
+        CardNode(5, 2, CardZone.MAIN, 2.5, [], clickable=True),
+        CardNode(6, 0, CardZone.MAIN, 0.5, [3], clickable=False),  # hidden card underneath MAIN
+    ]
+    dec1 = decide_next_action(cards_1, [], PropAvailability(), max_depth=6, beam_width=120, time_limit_ms=20)
+    assert dec1.action_kind == SolverActionKind.CLICK_CARD
+    assert dec1.target_card_id in {3, 4, 5}, f"Expected MAIN card, got {dec1.target_card_id}"
+
+    # Law 2: When completing a tray pair, strictly pick the 待消区 copy over the 资源区 copy!
+    cards_2 = [
+        CardNode(10, 3, CardZone.SHALLOW_RES, 0.0, [], clickable=True),
+        CardNode(11, 3, CardZone.MAIN, 2.2, [], clickable=True),
+        CardNode(12, 4, CardZone.MAIN, 1.5, [], clickable=True),
+        CardNode(13, 0, CardZone.MAIN, 0.5, [11], clickable=False),
+    ]
+    dec2 = decide_next_action(cards_2, [3, 3], PropAvailability(), max_depth=6, beam_width=120, time_limit_ms=20)
+    assert dec2.action_kind == SolverActionKind.CLICK_CARD
+    assert dec2.target_card_id == 11, f"Expected MAIN card 11, got {dec2.target_card_id}"
+
+    # Law 3: Emergency ("万不得已") at 6/7 tray — immediately unlock Resource Zone to survive!
+    cards_3 = [
+        CardNode(20, 5, CardZone.BLIND_LEFT, 0.0, [], clickable=True),
+        CardNode(21, 9, CardZone.MAIN, 3.0, [], clickable=True),
+        CardNode(22, 0, CardZone.MAIN, 0.5, [21], clickable=False),
+    ]
+    dec3 = decide_next_action(
+        cards_3, [5, 5, 6, 7, 8, 9], PropAvailability(False, False, False),
+        max_depth=6, beam_width=120, time_limit_ms=20,
+    )
+    assert dec3.action_kind == SolverActionKind.CLICK_CARD
+    assert dec3.target_card_id == 20, f"Expected emergency BLIND_LEFT rescue card 20, got {dec3.target_card_id}"
+
+    # Law 4: Endgame (no MAIN cards left) — freely clear remaining Resource cards via Exact Clear-All DFS!
+    cards_4 = [
+        CardNode(30, 7, CardZone.SHALLOW_RES, 0.0, [], clickable=True),
+        CardNode(31, 7, CardZone.BUFFER, 0.0, [], clickable=True),
+        CardNode(32, 7, CardZone.BLIND_RIGHT, 0.0, [], clickable=True),
+    ]
+    dec4 = decide_next_action(cards_4, [], PropAvailability(False, False, False), max_depth=6, beam_width=120, time_limit_ms=20)
+    assert dec4.action_kind == SolverActionKind.CLICK_CARD
+    assert dec4.can_clear_all is True
+    assert set(dec4.plan_card_ids) == {30, 31, 32}
+    print("[PASS] Dynamic '待消区 vs 资源区' 4-Law Unit Tests passed!", flush=True)
+
+
 def main():
     print("=== 《羊了个羊》 Fog-of-War AI Solver Benchmark (match3_solver.dll) ===", flush=True)
+    test_dynamic_clear_vs_resource_conservation()
     bench_level("level1", 10)
     bench_level("medium", 20)
     bench_level("level2_hard", 20)
     bench_level("hell", 15)
+    bench_level("level2_villa", 20)
 
 
 if __name__ == "__main__":

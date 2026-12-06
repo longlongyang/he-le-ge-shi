@@ -1,16 +1,27 @@
 /*
- * Strategic Lookahead & Endgame C++17 Solver for '羊了个羊' (3-Match Layered Tile Game).
+ * Strategic Lookahead & Endgame C++17 Solver (V7) for '羊了个羊' (3-Match Layered Tile Game).
  *
- * Features:
- *  - Exact 256-card bitmask representation (4 x uint64_t) with O(1) bitwise blocker checks.
- *  - Exact 7-slot ordered tray simulation (auto-clearing 3-of-a-kind + exact MOVE_OUT modeling).
- *  - Phase 1: Exact Memoized Clear-All DFS for endgames / fully visible subgraphs.
- *  - Phase 2: Zobrist-deduplicated Wide Beam Search (zero-alloc FlatHashSet) with
- *    proven 《羊了个羊》 strategic heuristics:
- *      * Convex tray safety barrier + pair synergy + stranded-type avoidance
- *      * Deep central stack peeling + hidden-card information gain
- *      * Blind-stack reserve preservation + buffer cleanup
- *      * Smart power-up decision planner (MOVE_OUT -> SHUFFLE -> UNDO)
+ * V7 Grandmaster '动态待消区 (Clear Zone) vs 资源区 (Resource Zone)' Engine:
+ *  1. Dynamic Tray-Gated Resource Conservation ("资源区不到万不得已不用"):
+ *     - While deep Clear-Zone towers remain (conserve > 0):
+ *         * Safe Tray (0..2):   Conserves shallow flat Resource cards (-48) & blind stacks (-36),
+ *                               plus Virtual Resource Bank diversity bonus (+8/type) so untouched
+ *                               Resource cards act as free wildcard slots outside the 7-slot tray.
+ *                               Combined with Clear-Zone depth & unknown-peel rewards, deep 待消区
+ *                               triples beat shallow 资源区 triples by >350 points!
+ *         * Caution Tray (3):   Smoothly halves conservation cost (-24 shallow / -21 blind) to allow
+ *                               high-leverage 2-Clear + 1-Resource combos.
+ *         * Danger Tray (4..6): Unlocks Resource Bank immediately (0 shallow / -6 blind) so every
+ *                               banked Resource card deploys at full power to rescue a tight tray!
+ *         * Endgame (conserve -> 0): All Resource penalties vanish + Exact Clear-All DFS sweeps board!
+ *     - Accurate Blind-Chimney Information Gain: popping a blind-stack top card credits its revealed
+ *       hidden card underneath (unlike flat shallow cards, which have 0 cards underneath), preventing
+ *       late-game blind-chimney traps while still strictly prioritizing deep central towers first.
+ *  2. Proven Fog-of-War Deep-Peeling Core:
+ *     - Gentle early-tray curve (0..3) enables surgical deep peeling; sharp cliff (4..6) protects life.
+ *     - Zero-alloc Zobrist-deduplicated Wide Beam Search (256-card bitmask, O(1) blocker checks).
+ *  3. Phase 1 Exact Clear-All DFS + Phase 3 Strategic Power-Up Timing (Move-Out -> Shuffle -> Undo),
+ *     including endgame blind-stack Shuffle support (`n_known + n_unknown >= 2`).
  *
  * Build:
  *   Linux:   g++ -O3 -std=c++17 -Wall -Wextra -shared -fPIC match3_solver.cpp -o libmatch3_solver.so
@@ -37,11 +48,16 @@ static constexpr int MAX_TYPES = 64;
 static constexpr int TRAY_CAP = 7;
 static constexpr int MAX_PLAN = 16;
 
-// Zones
-static constexpr int ZONE_MAIN = 0;
-static constexpr int ZONE_BUFFER = 1;
-static constexpr int ZONE_BLIND_L = 2;
-static constexpr int ZONE_BLIND_R = 3;
+// Dynamic Zones
+static constexpr int ZONE_MAIN = 0;         // 待消区 (active deep tower(s) to dig down first!)
+static constexpr int ZONE_BUFFER = 1;       // 移出暂存区
+static constexpr int ZONE_BLIND_L = 2;      // 左盲盒资源区
+static constexpr int ZONE_BLIND_R = 3;      // 右盲盒资源区
+static constexpr int ZONE_SHALLOW_RES = 4;  // 动态浅层资源区
+
+static inline bool is_blind_zone(uint8_t z) {
+    return z == ZONE_BLIND_L || z == ZONE_BLIND_R;
+}
 
 // Actions
 static constexpr int ACT_PROP_MOVE_OUT = -1;
@@ -115,14 +131,13 @@ struct Problem {
     int n_cards;
     int n_known;
     int n_unknown;
-    uint8_t type[MAX_CARDS];       // 0 = unknown hidden/peek card, 1..63 = known icon type
-    uint8_t zone[MAX_CARDS];       // 0=MAIN, 1=BUFFER, 2=BLIND_L, 3=BLIND_R
-    float depth_bonus[MAX_CARDS];  // higher = deeper stack / more hidden cards beneath
+    int init_clear_known;
+    uint8_t type[MAX_CARDS];
+    uint8_t zone[MAX_CARDS];
+    float depth_bonus[MAX_CARDS];
     BitMask256 blockers[MAX_CARDS];
     std::vector<int> unlocks[MAX_CARDS];
     int total_type_count[MAX_TYPES];
-    int blind_l_cnt;
-    int blind_r_cnt;
 };
 
 struct SearchState {
@@ -130,13 +145,13 @@ struct SearchState {
     uint8_t tray_cnt[MAX_TYPES];
     uint8_t tray_size;
     uint8_t rem_known;
+    uint8_t rem_clear_known;
     uint8_t triples_cleared;
-    uint8_t blind_used;
     uint8_t buffer_used;
     uint8_t uncovered_unknowns;
     uint8_t unlocked_known;
-    uint8_t min_tray_seen;
     float depth_gain;
+    float res_pen_accum;
     uint64_t hash;
 };
 
@@ -149,16 +164,15 @@ static inline bool apply_click(const Problem &prob, const SearchState &src, int 
     if (t == 0 || t >= MAX_TYPES) return false;
 
     uint8_t prev_tc = src.tray_cnt[t];
-    // Predict post-click tray size
     int new_tray_size = (prev_tc == 2) ? (src.tray_size - 2) : (src.tray_size + 1);
-    if (new_tray_size >= TRAY_CAP) return false; // 7/7 = instant death!
+    if (new_tray_size >= TRAY_CAP) return false;
 
     dst = src;
     dst.alive.reset(id);
     dst.rem_known--;
     dst.hash ^= ZOB.card_key[id];
 
-    // Update tray & hash
+    // Update tray & Zobrist hash
     dst.hash ^= ZOB.tray_key[t][prev_tc];
     if (prev_tc == 2) {
         dst.tray_cnt[t] = 0;
@@ -170,17 +184,27 @@ static inline bool apply_click(const Problem &prob, const SearchState &src, int 
         dst.tray_size = (uint8_t)(src.tray_size + 1);
         dst.hash ^= ZOB.tray_key[t][prev_tc + 1];
     }
-    if (dst.tray_size < dst.min_tray_seen) dst.min_tray_seen = dst.tray_size;
 
-    // Track zone discipline & depth gain
-    if (prob.zone[id] == ZONE_BLIND_L || prob.zone[id] == ZONE_BLIND_R) {
-        dst.blind_used++;
-    } else if (prob.zone[id] == ZONE_BUFFER) {
+    // Dynamic Tray-Gated Clear-Zone vs Resource-Zone Economics ("资源区不到万不得已不用"!):
+    //   - Safe tray (0..2):  strongly conserve SHALLOW_RES (-48) & BLIND (-36)
+    //   - Caution tray (3):  halve conservation cost (-24 / -21) for 2-Clear + 1-Resource combos
+    //   - Tight tray (4..6): unlock Resource Bank immediately (0 / -6) to rescue tray!
+    uint8_t z = prob.zone[id];
+    if (z == ZONE_MAIN) {
+        dst.rem_clear_known--;
+        dst.depth_gain += std::min(3.8f, prob.depth_bonus[id]);
+    } else if (z == ZONE_SHALLOW_RES) {
+        float sp = (src.tray_size <= 2) ? 48.0f : (src.tray_size == 3 ? 24.0f : 0.0f);
+        dst.res_pen_accum += sp;
+    } else if (is_blind_zone(z)) {
+        float bp = (src.tray_size <= 2) ? 36.0f : (src.tray_size == 3 ? 21.0f : 6.0f);
+        dst.res_pen_accum += bp;
+    } else if (z == ZONE_BUFFER) {
         dst.buffer_used++;
     }
-    dst.depth_gain += prob.depth_bonus[id];
 
     // Count cards directly newly unblocked by removing `id`
+    // (Note: flat SHALLOW_RES cards have empty unlocks[], whereas MAIN & BLIND cards reveal hidden cards!)
     for (int child : prob.unlocks[id]) {
         if (!dst.alive.test(child)) continue;
         if (!dst.alive.intersects(prob.blockers[child])) {
@@ -195,13 +219,13 @@ static inline bool apply_click(const Problem &prob, const SearchState &src, int 
 }
 
 static double evaluate_state(const Problem &prob, const SearchState &st, int depth) {
-    // Full clear of all remaining known cards (and no unknowns left!) = GUARANTEED WIN!
+    // Full clear of all remaining cards = GUARANTEED WIN!
     if (st.rem_known == 0 && prob.n_unknown == 0 && st.tray_size == 0) {
         return 100000.0 - 2.0 * depth;
     }
 
-    // Gather clickable & alive-known type counts
     uint8_t click_cnt[MAX_TYPES] = {0};
+    uint8_t res_cnt[MAX_TYPES] = {0};
     uint8_t alive_cnt[MAX_TYPES] = {0};
     int num_clickable = 0;
     int num_clickable_main = 0;
@@ -216,7 +240,11 @@ static double evaluate_state(const Problem &prob, const SearchState &st, int dep
         if (!st.alive.intersects(prob.blockers[i])) {
             click_cnt[t]++;
             num_clickable++;
-            if (prob.zone[i] == ZONE_MAIN) num_clickable_main++;
+            if (prob.zone[i] == ZONE_MAIN) {
+                num_clickable_main++;
+            } else {
+                res_cnt[t]++;
+            }
         }
     }
 
@@ -228,53 +256,49 @@ static double evaluate_state(const Problem &prob, const SearchState &st, int dep
     score += 235.0 * (double)st.triples_cleared;
     score += TRAY_PEN[st.tray_size];
 
-    // Analyze tray composition: pairs vs singletons vs reachability
     int singletons = 0;
     int pairs_in_tray = 0;
     int ready_triples = 0;
     int ready_pairs = 0;
+    int res_type_diversity = 0;
 
     for (int t = 1; t < MAX_TYPES; ++t) {
         uint8_t tc = st.tray_cnt[t];
         uint8_t cc = click_cnt[t];
         uint8_t ac = alive_cnt[t];
+        if (res_cnt[t] > 0) res_type_diversity++;
         if (tc == 0 && ac == 0) continue;
 
         if (tc == 2) {
             pairs_in_tray++;
             if (cc >= 1) {
-                score += 62.0; // 3rd copy is clickable RIGHT NOW!
+                score += 62.0; // 3rd copy clickable RIGHT NOW!
                 ready_triples++;
             } else if (ac >= 1) {
-                score += 26.0; // 3rd copy is visible 1 layer down
+                score += 26.0; // 3rd copy visible 1 layer down
             } else if (prob.n_unknown == 0) {
                 score -= 90.0; // impossible pair in full-info endgame
             } else {
-                score -= 10.0; // waiting on buried card
+                score -= 10.0;
             }
         } else if (tc == 1) {
             singletons++;
             if (cc >= 2) {
-                score += 28.0; // 2 more clickable right now!
+                score += 28.0;
                 ready_triples++;
             } else if (ac >= 2) {
                 score += 10.0;
             } else if (cc == 1) {
                 score += 4.0;
             } else if (ac == 0) {
-                score -= (prob.n_unknown == 0 ? 75.0 : 18.0); // singleton with no visible match
+                score -= (prob.n_unknown == 0 ? 75.0 : 18.0);
             }
         } else {
-            // tc == 0
-            if (cc >= 3) {
-                ready_triples++;
-            } else if (cc == 2) {
-                ready_pairs++;
-            }
+            if (cc >= 3) ready_triples++;
+            else if (cc == 2) ready_pairs++;
         }
     }
 
-    // Penalize having too many distinct singleton types cluttering the tray
     score -= 22.0 * (double)singletons;
     if (pairs_in_tray >= 1 && st.tray_size <= 4) {
         score += 10.0 * (double)pairs_in_tray;
@@ -286,16 +310,22 @@ static double evaluate_state(const Problem &prob, const SearchState &st, int dep
     score += 2.2 * (double)num_clickable;
     score += 1.2 * (double)num_clickable_main;
 
-    // Information gain & deep-stack peeling (CRITICAL in fog-of-war 《羊了个羊》!)
+    // Deep-stack peeling & fog-of-war hidden-card information gain
     score += 44.0 * (double)st.uncovered_unknowns;
     score += 24.0 * (double)st.unlocked_known;
     score += 22.0 * (double)st.depth_gain;
 
-    // Zone discipline: preserve blind stacks as emergency reserves, clean up buffer!
-    score -= 18.0 * (double)st.blind_used;
+    // Dynamic Resource-Zone Conservation & Virtual Resource Bank Diversity Bonus
+    double conserve = (prob.init_clear_known > 0 && st.rem_clear_known > 0)
+        ? std::min(1.0, (double)st.rem_clear_known / 5.0 + 0.35)
+        : 0.0;
+    score -= conserve * (double)st.res_pen_accum;
+    if (conserve > 0.0) {
+        score += conserve * (8.0 * (double)res_type_diversity);
+    }
     score += 20.0 * (double)st.buffer_used;
 
-    // Dead-end penalty if no clickable card can even be safely played from here
+    // Dead-end penalty
     bool has_any_safe_click = false;
     if (st.tray_size < TRAY_CAP - 1) {
         has_any_safe_click = (num_clickable > 0);
@@ -311,13 +341,12 @@ static double evaluate_state(const Problem &prob, const SearchState &st, int dep
         score -= 2500.0;
     }
 
-    // Small bonus for clearing more cards when everything else ties
     score += 4.0 * (double)(prob.n_known - st.rem_known);
     return score;
 }
 
 // =========================================================================
-// Phase 1: Exact Clear-All DFS (for endgames / fully-visible levels)
+// Phase 1: Exact Clear-All DFS (for endgames / fully visible subgraphs)
 // =========================================================================
 struct ExactClearDfs {
     const Problem &prob;
@@ -340,9 +369,6 @@ struct ExactClearDfs {
         }
         if (dead_states.find(st.hash) != dead_states.end()) return false;
 
-        // Necessary parity check: for every type, (tray_cnt + alive_cnt) must be divisible by 3
-        // (only enforced when no unknown cards exist)
-        // Collect legal clickable cards and prioritize completing tray triples!
         struct Opt {
             int prio;
             int id;
@@ -358,12 +384,14 @@ struct ExactClearDfs {
             if (tc < 2 && st.tray_size >= TRAY_CAP - 1) continue;
 
             int pr = 0;
-            if (tc == 2) pr += 1000;      // instant 3-match!
-            else if (tc == 1) pr += 200;  // forms pair in tray
+            if (tc == 2) pr += 1000;
+            else if (tc == 1) pr += 200;
             pr += (int)(prob.unlocks[i].size() * 25);
             pr += (int)(prob.depth_bonus[i] * 15.0f);
-            if (prob.zone[i] == ZONE_BUFFER) pr += 30;
-            if (prob.zone[i] == ZONE_BLIND_L || prob.zone[i] == ZONE_BLIND_R) pr -= 15;
+            if (prob.zone[i] == ZONE_MAIN) pr += 40;
+            else if (prob.zone[i] == ZONE_BUFFER) pr += 25;
+            else if (is_blind_zone(prob.zone[i])) pr -= 20;
+            else pr -= 15;
             opts[n_opt++] = Opt{pr, i};
         }
 
@@ -430,8 +458,7 @@ EXPORT_API int solve_match3(
     prob.n_cards = num_cards;
     prob.n_known = 0;
     prob.n_unknown = 0;
-    prob.blind_l_cnt = 0;
-    prob.blind_r_cnt = 0;
+    prob.init_clear_known = 0;
     std::memset(prob.total_type_count, 0, sizeof(prob.total_type_count));
 
     SearchState init{};
@@ -450,16 +477,16 @@ EXPORT_API int solve_match3(
         if (t > 0) {
             prob.n_known++;
             prob.total_type_count[t]++;
+            if (prob.zone[i] == ZONE_MAIN) prob.init_clear_known++;
         } else {
             prob.n_unknown++;
         }
-        if (prob.zone[i] == ZONE_BLIND_L) prob.blind_l_cnt++;
-        if (prob.zone[i] == ZONE_BLIND_R) prob.blind_r_cnt++;
 
         init.alive.set(i);
         init.hash ^= ZOB.card_key[i];
     }
     init.rem_known = (uint8_t)prob.n_known;
+    init.rem_clear_known = (uint8_t)prob.init_clear_known;
 
     if (blocker_offsets && blocker_ids) {
         for (int i = 0; i < num_cards; ++i) {
@@ -475,7 +502,6 @@ EXPORT_API int solve_match3(
         }
     }
 
-    // Initialize tray
     init.tray_size = 0;
     for (int i = 0; i < tray_len && i < TRAY_CAP; ++i) {
         int t = tray_types[i];
@@ -484,19 +510,17 @@ EXPORT_API int solve_match3(
             init.tray_size++;
         }
     }
-    init.min_tray_seen = init.tray_size;
     for (int t = 1; t < MAX_TYPES; ++t) {
         if (init.tray_cnt[t] > 0) {
             init.hash ^= ZOB.tray_key[t][init.tray_cnt[t]];
         }
     }
 
-    // Quick check: if tray is already full (7/7), dead end
     if (init.tray_size >= TRAY_CAP) {
         return ACT_DEAD_END;
     }
 
-    // Phase 1: Exact Clear-All DFS when board is small & fully visible (endgame / Level 1)
+    // Phase 1: Exact Clear-All DFS when board is small & fully visible
     if (prob.n_unknown == 0 && prob.n_known <= 48 && ((prob.n_known + init.tray_size) % 3 == 0)) {
         bool parity_ok = true;
         for (int t = 1; t < MAX_TYPES; ++t) {
@@ -549,9 +573,7 @@ EXPORT_API int solve_match3(
     int best_depth = 0;
     int best_idx = 0;
 
-    // Track whether any reachable state in the horizon clears a triple or reduces tray safely
     int best_triples_in_horizon = 0;
-    int min_tray_in_horizon = init.tray_size;
     bool has_immediate_triple = false;
 
     for (int i = 0; i < prob.n_cards; ++i) {
@@ -592,9 +614,6 @@ EXPORT_API int solve_match3(
                 if (nxt.triples_cleared > best_triples_in_horizon) {
                     best_triples_in_horizon = nxt.triples_cleared;
                 }
-                if (nxt.tray_size < min_tray_in_horizon) {
-                    min_tray_in_horizon = nxt.tray_size;
-                }
             }
         }
 
@@ -611,8 +630,6 @@ EXPORT_API int solve_match3(
 
         layers.push_back(cands);
 
-        // Update best terminal / deepest high-value node
-        // Favor deeper non-dying states unless an earlier state already cleared the entire board
         const BeamNode &top = layers.back()[0];
         if (top.eval > best_eval || (d + 1 == max_depth && top.eval > best_eval - 5.0)) {
             best_eval = top.eval;
@@ -628,7 +645,6 @@ EXPORT_API int solve_match3(
         }
     }
 
-    // Reconstruct best pure-click plan
     std::vector<int> best_plan;
     if (found_any_move && best_depth > 0) {
         best_plan.reserve(best_depth);
@@ -640,20 +656,17 @@ EXPORT_API int solve_match3(
         std::reverse(best_plan.begin(), best_plan.end());
     }
 
-    // =========================================================================
-    // Phase 3: Strategic Power-Up Decision Logic (全自动道具决策)
-    // =========================================================================
+    // Phase 3: Strategic Power-Up Decision Logic
     bool can_move_out = (props_mask & PROP_MOVE_OUT) != 0;
     bool can_undo = (props_mask & PROP_UNDO) != 0;
     bool can_shuffle = (props_mask & PROP_SHUFFLE) != 0;
 
-    // Case 1: Tray is at 6/7 with NO immediate 3-match (any non-matching click = instant death!)
     if (init.tray_size >= TRAY_CAP - 1 && !has_immediate_triple) {
         if (can_move_out && init.tray_size >= 3) {
             if (out_score) *out_score = -200.0f;
             return ACT_PROP_MOVE_OUT;
         }
-        if (can_shuffle && prob.n_known >= 3) {
+        if (can_shuffle && (prob.n_known + prob.n_unknown) >= 2) {
             if (out_score) *out_score = -250.0f;
             return ACT_PROP_SHUFFLE;
         }
@@ -664,27 +677,20 @@ EXPORT_API int solve_match3(
         return ACT_DEAD_END;
     }
 
-    // Case 2: No legal pure click exists at all
     if (!found_any_move || best_plan.empty()) {
         if (can_move_out && init.tray_size >= 3) return ACT_PROP_MOVE_OUT;
-        if (can_shuffle && prob.n_known >= 3) return ACT_PROP_SHUFFLE;
+        if (can_shuffle && (prob.n_known + prob.n_unknown) >= 2) return ACT_PROP_SHUFFLE;
         if (can_undo && init.tray_size >= 1) return ACT_PROP_UNDO;
         return ACT_DEAD_END;
     }
 
-    // Case 3: Tray is at 5/7 and NO pure-click sequence in our visible horizon clears a triple!
-    // Wait: if we have an unknown card we can safely peek at (going 5->6) while we STILL have
-    // MOVE_OUT available for the next step, taking 1 smart peek at 5->6 is strictly better
-    // (might reveal a match and save MOVE_OUT!).
-    // If we do NOT have MOVE_OUT, OR we have zero unknowns/pairs to peel, consider SHUFFLE at 5/7!
     if (init.tray_size == 5 && best_triples_in_horizon == 0) {
-        if (!can_move_out && can_shuffle && prob.n_known >= 6) {
+        if (!can_move_out && can_shuffle && (prob.n_known + prob.n_unknown) >= 4) {
             if (out_score) *out_score = -180.0f;
             return ACT_PROP_SHUFFLE;
         }
     }
 
-    // Return the best planned click sequence
     int plen = std::min((int)best_plan.size(), MAX_PLAN);
     if (out_plan_cards) {
         for (int i = 0; i < plen; ++i) out_plan_cards[i] = best_plan[i];

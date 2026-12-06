@@ -309,28 +309,242 @@ def _extract_tray_card_face(
     return nom[:face_h, :]
 
 
-def _classify_zone(
-    cx: float,
-    cy: float,
+def _estimate_blind_stripe_score(
+    pf_bgr: np.ndarray,
+    bright_mask: np.ndarray,
+    lx: int,
+    ly: int,
+    fw: int,
+    fh: int,
+) -> float:
+    """
+    Detect stacked blind-card horizontal/vertical stripes adjacent to a bright card
+    (e.g., the tall stacked card edges right above/beside blind stacks in PC WeChat '羊了个羊').
+    Returns an estimated stack height score (0.0 = no stripes, ~1.0..15.0 = tall blind stack).
+    """
+    H, W = pf_bgr.shape[:2]
+    gray = cv2.cvtColor(pf_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    best_stripes = 0.0
+
+    # Check strip directly above the card (classic vertical blind stack!)
+    sy0 = max(0, ly - int(round(fh * 1.65)))
+    sy1 = max(0, ly - 2)
+    sx0 = max(0, lx + max(2, fw // 6))
+    sx1 = min(W, lx + fw - max(2, fw // 6))
+    if sy1 - sy0 >= 10 and sx1 - sx0 >= 8:
+        sub_bm = bright_mask[sy0:sy1, sx0:sx1]
+        if float((sub_bm > 0).mean()) < 0.15:
+            strip = gray[sy0:sy1, sx0:sx1]
+            # Stacked card edges are horizontally uniform (low row-wise std) with sharp vertical oscillation!
+            row_stds = strip.std(axis=1)
+            row_means = strip.mean(axis=1)
+            uniform_rows = row_stds < 18.0
+            if float(uniform_rows.mean()) >= 0.55:
+                dy = np.diff(row_means)
+                # Count strong alternating edge transitions (dark outline <-> grey card rim)
+                strong = np.abs(dy) >= 14.0
+                # Also require rows are greyish (not teal background, which has near-zero dy)
+                transitions = int(strong.sum())
+                if transitions >= 5:
+                    best_stripes = max(best_stripes, transitions * 0.55)
+
+    # Also check left/right strips for horizontal blind stacks (some daily layouts stack sideways!)
+    for side in (-1, 1):
+        if side == -1:
+            hx0, hx1 = max(0, lx - int(round(fw * 1.5))), max(0, lx - 2)
+        else:
+            hx0, hx1 = min(W, lx + fw + 2), min(W, lx + fw + int(round(fw * 1.5)))
+        hy0, hy1 = max(0, ly + max(2, fh // 6)), min(H, ly + fh - max(2, fh // 6))
+        if hx1 - hx0 >= 10 and hy1 - hy0 >= 8:
+            if float((bright_mask[hy0:hy1, hx0:hx1] > 0).mean()) < 0.15:
+                strip = gray[hy0:hy1, hx0:hx1]
+                col_stds = strip.std(axis=0)
+                col_means = strip.mean(axis=0)
+                if float((col_stds < 18.0).mean()) >= 0.55:
+                    dx = np.diff(col_means)
+                    transitions = int((np.abs(dx) >= 14.0).sum())
+                    if transitions >= 5:
+                        best_stripes = max(best_stripes, transitions * 0.55)
+
+    return float(best_stripes)
+
+
+def _assign_dynamic_clear_vs_resource_zones(
+    cards: List[CardNode],
+    pf_bgr: np.ndarray,
+    bright_mask: np.ndarray,
+    dark_px_map: Optional[np.ndarray],
     layout: GameLayout,
+    pf_origin: Tuple[int, int],
     face_w: int,
     face_h: int,
-    all_bright_xs: List[float],
-) -> CardZone:
-    """Classify card into MAIN pile, BUFFER shelf, or BLIND_LEFT / BLIND_RIGHT stack."""
+) -> None:
+    """
+    Dynamically classify every clickable bright card on the current frame into:
+      - `CardZone.MAIN` (待消区): Active deep stacked tower(s) — dig down first!
+      - `CardZone.SHALLOW_RES` / `BUFFER` / `BLIND_LEFT` / `BLIND_RIGHT` (资源区):
+        Shallow/surface cards & blind-stack reserves — preserved as a virtual extra tray
+        bank and NOT consumed unless necessary!
+
+    Dynamic Role Switching ("资源区也是可以动态变换的"):
+      - While deep central towers remain, shallow fringe/bottom cards & blind stacks are 资源区.
+      - Once deep central towers are dug flat (low dark density & few cards left), tall
+        blind stacks or the tallest remaining sub-pile AUTOMATICALLY promote to 待消区,
+        and previously main flat cards demote to 资源区!
+      - In late endgame when everything is flat (no deep piles anywhere), all cards become 待消区.
+    """
+    bright_cards = [c for c in cards if c.clickable and c.rect is not None]
+    if len(bright_cards) <= 3:
+        for c in bright_cards:
+            c.zone = CardZone.MAIN
+        return
+
+    pf_x0, pf_y0 = pf_origin
     can_x, _can_y, can_w, _can_h = layout.canvas_rect
     _tx, ty, _tw, _th = layout.tray_rect
     can_mid_x = can_x + 0.5 * can_w
 
-    # Lower band right above the tray (where blind stacks & shifted-out buffer live)
-    if cy >= ty - 3.6 * face_h:
-        # Left/right outer flanks (typical blind stacks sit >= 2.6 card widths from center)
-        if abs(cx - can_mid_x) >= max(2.55 * face_w, 0.24 * can_w):
-            return CardZone.BLIND_LEFT if cx < can_mid_x else CardZone.BLIND_RIGHT
-        # Shifted-out buffer sits right above the tray (< 1.5 card heights from tray top)
-        if cy >= ty - 1.45 * face_h:
-            return CardZone.BUFFER
-    return CardZone.MAIN
+    # Count direct darkened cards unlocked by each bright card
+    direct_unlocks = {c.card_id: 0 for c in bright_cards}
+    for c in cards:
+        if not c.clickable:
+            for bid in c.blockers:
+                if bid in direct_unlocks:
+                    direct_unlocks[bid] += 1
+
+    # Measure per-card depth signals: local dark pixel mass + blind-stack stripe height
+    dark_density = {}
+    stripe_scores = {}
+    is_buffer_shelf = {}
+
+    for c in bright_cards:
+        ax, ay, w, h = c.rect
+        lx, ly = ax - pf_x0, ay - pf_y0
+        cx, cy = ax + 0.5 * w, ay + 0.5 * h
+
+        # Shifted-out 3-card buffer shelf sits tightly right above tray center (< 1.45 card heights above tray)
+        is_buf = (cy >= ty - 1.45 * face_h) and (abs(cx - can_mid_x) < 0.30 * can_w)
+        is_buffer_shelf[c.card_id] = is_buf
+
+        if dark_px_map is not None and pf_bgr.size > 0:
+            pad_x = max(3, int(face_w * 0.22))
+            pad_y = max(3, int(face_h * 0.22))
+            sy0, sy1 = max(0, ly - pad_y), min(pf_bgr.shape[0], ly + h + pad_y)
+            sx0, sx1 = max(0, lx - pad_x), min(pf_bgr.shape[1], lx + w + pad_x)
+            dd = float(dark_px_map[sy0:sy1, sx0:sx1].mean()) if (sy1 > sy0 and sx1 > sx0) else 0.0
+        else:
+            dd = 0.0
+        dark_density[c.card_id] = dd
+
+        st_sc = _estimate_blind_stripe_score(pf_bgr, bright_mask, lx, ly, face_w, face_h)
+        stripe_scores[c.card_id] = st_sc
+
+    # Identify blind stacks: cards with strong stacked stripes OR classic outer lower blind positions
+    blind_ids = set()
+    for c in bright_cards:
+        ax, ay, w, h = c.rect
+        cx, cy = ax + 0.5 * w, ay + 0.5 * h
+        if stripe_scores[c.card_id] >= 3.0:
+            blind_ids.add(c.card_id)
+        elif (
+            cy >= ty - 3.6 * face_h
+            and abs(cx - can_mid_x) >= max(2.55 * face_w, 0.24 * can_w)
+            and direct_unlocks[c.card_id] == 0
+        ):
+            blind_ids.add(c.card_id)
+
+    # Compute local "mountain urgency" for non-blind, non-buffer cards
+    main_cands = [c for c in bright_cards if c.card_id not in blind_ids and not is_buffer_shelf[c.card_id]]
+
+    # Local cluster dark density (cards surrounded by lots of darkened layers = deep villa core!)
+    urgency = {}
+    for c in main_cands:
+        ax, ay, w, h = c.rect
+        cx, cy = ax + 0.5 * w, ay + 0.5 * h
+        # Count nearby darkened cards within 1.8 card widths (mountain elevation signal)
+        near_dark = 0
+        for d in cards:
+            if d.clickable or d.rect is None:
+                continue
+            dx = (d.rect[0] + 0.5 * d.rect[2]) - cx
+            dy = (d.rect[1] + 0.5 * d.rect[3]) - cy
+            if abs(dx) <= 1.65 * face_w and abs(dy) <= 1.65 * face_h:
+                near_dark += 1
+
+        u = (
+            1.6 * direct_unlocks[c.card_id]
+            + 5.5 * dark_density[c.card_id]
+            + 0.35 * min(near_dark, 8)
+        )
+        urgency[c.card_id] = u
+
+    max_main_u = max(urgency.values()) if urgency else 0.0
+    max_blind_stripe = max((stripe_scores[cid] for cid in blind_ids), default=0.0)
+
+    # Dynamic Role Switch #1: If main pile is dug flat (or <= 8 cards left) while a blind stack is still tall,
+    # promote the tall blind stack(s) into 待消区 (ZONE_MAIN) and demote flat main cards into 资源区!
+    promote_blinds = (
+        len(blind_ids) > 0
+        and max_blind_stripe >= 4.0
+        and (len(main_cands) <= 8 or max_main_u < 1.00)
+    )
+
+    if promote_blinds:
+        for c in bright_cards:
+            if c.card_id in blind_ids and stripe_scores[c.card_id] >= 3.5:
+                c.zone = CardZone.MAIN
+                c.depth_bonus = min(3.4, 1.4 + 0.18 * stripe_scores[c.card_id])
+            elif is_buffer_shelf[c.card_id]:
+                c.zone = CardZone.BUFFER
+                c.depth_bonus = 0.0
+            elif c.card_id in blind_ids:
+                cx = c.rect[0] + 0.5 * c.rect[2]
+                c.zone = CardZone.BLIND_LEFT if cx < can_mid_x else CardZone.BLIND_RIGHT
+                c.depth_bonus = 0.0
+            else:
+                c.zone = CardZone.SHALLOW_RES
+                c.depth_bonus = 0.0
+        return
+
+    # Dynamic Role Switch #2: Normal mid-game with deep main tower(s) active!
+    # Cards with strong underlying dark mass/unlocks -> 待消区 (ZONE_MAIN)
+    # Surface/shallow fringe cards (0 unlocks + very low local dark mass) -> 动态浅层资源区 (SHALLOW_RES)
+    deep_ids = set()
+    if max_main_u >= 0.80:
+        u_vals = sorted(urgency.values())
+        q30 = u_vals[int(len(u_vals) * 0.30)] if u_vals else 0.0
+        shallow_cut = max(0.65, min(1.45, q30))
+
+        for c in main_cands:
+            u = urgency[c.card_id]
+            du = direct_unlocks[c.card_id]
+            dd = dark_density[c.card_id]
+            # Truly flat/shallow card with 0 direct unlocks and minimal local dark pixels -> 资源区!
+            if du == 0 and dd < 0.11:
+                continue
+            if du >= 1 or dd >= 0.15 or (u >= shallow_cut and dd >= 0.11):
+                deep_ids.add(c.card_id)
+
+    # Safety valve: if deep_ids is empty (late endgame where all piles are shallow), promote all main cards!
+    if not deep_ids:
+        for c in main_cands:
+            deep_ids.add(c.card_id)
+
+    for c in bright_cards:
+        ax, ay, w, h = c.rect
+        cx = ax + 0.5 * w
+        if is_buffer_shelf[c.card_id]:
+            c.zone = CardZone.BUFFER
+            c.depth_bonus = 0.0
+        elif c.card_id in blind_ids:
+            c.zone = CardZone.BLIND_LEFT if cx < can_mid_x else CardZone.BLIND_RIGHT
+            c.depth_bonus = 0.0
+        elif c.card_id in deep_ids:
+            c.zone = CardZone.MAIN
+            c.depth_bonus = min(3.6, 0.55 + 0.50 * urgency.get(c.card_id, 0.0))
+        else:
+            c.zone = CardZone.SHALLOW_RES
+            c.depth_bonus = 0.0
 
 
 def detect_board_state(
@@ -345,11 +559,11 @@ def detect_board_state(
          auto-measuring exact playfield card dimensions `(face_w, face_h)`.
       2. Reads occupied cards in the 7-slot tray with exact cream-face snapping.
       3. Detects partially visible 1-layer-down darkened cards at exact scale, builds
-         blocker edges, and scores deep stacks.
+         blocker edges, and runs Dynamic Clear-Zone vs Resource-Zone classification.
     """
     H, W = img_bgr.shape[:2]
 
-    # 1. Playfield bright clickable cards FIRST (so playfield populates crisp prototypes first!)
+    # 1. Playfield bright clickable cards FIRST
     px, py, pw, ph = layout.playfield_rect
     pf_x0, pf_y0 = max(0, px), max(0, py)
     pf_x1, pf_y1 = min(W, px + pw), min(H, py + ph)
@@ -358,7 +572,6 @@ def detect_board_state(
     bright_faces, face_w, face_h = _detect_bright_card_faces(pf_bgr, layout.card_w, layout.card_h)
     full_card_h = int(round(face_h * 1.14))
 
-    # Update layout card dimensions to the true measured playfield card size
     refined_layout = GameLayout(
         canvas_rect=layout.canvas_rect,
         tray_rect=layout.tray_rect,
@@ -373,14 +586,9 @@ def detect_board_state(
 
     cards: List[CardNode] = []
     bright_mask = np.zeros((pf_bgr.shape[0], pf_bgr.shape[1]), dtype=np.uint8)
-    can_cx = refined_layout.canvas_rect[0] + 0.5 * refined_layout.canvas_rect[2]
-    pf_cy = pf_y0 + 0.44 * (pf_y1 - pf_y0)
-
-    all_bright_xs = [pf_x0 + fx + 0.5 * fw for fx, _fy, fw, _fh, _c in bright_faces]
     bright_rects: List[Tuple[int, int, int, int, int]] = []
     next_id = 0
 
-    # Deterministic top-to-bottom, left-to-right ordering
     bright_faces.sort(key=lambda t: (t[1] // max(1, face_h // 2), t[0]))
 
     for rx, ry, fw, fh, det_sc in bright_faces:
@@ -390,20 +598,12 @@ def detect_board_state(
         if tid <= 0:
             continue
 
-        zone = _classify_zone(ax + 0.5 * fw, ay + 0.5 * fh, refined_layout, face_w, face_h, all_bright_xs)
-        if zone == CardZone.MAIN:
-            dist_norm = math.hypot((ax + 0.5 * fw - can_cx) / max(1.0, face_w), (ay + 0.5 * fh - pf_cy) / max(1.0, face_h))
-            depth_b = max(0.2, 2.2 - 0.35 * dist_norm)
-        else:
-            depth_b = 0.0
-
-        # Card rect spans face + small lip height for accurate overlay & safe clicking
         cards.append(
             CardNode(
                 card_id=next_id,
                 type_id=tid,
-                zone=zone,
-                depth_bonus=depth_b,
+                zone=CardZone.MAIN,  # refined dynamically below after dark-card & stripe analysis!
+                depth_bonus=1.0,
                 blockers=[],
                 rect=(ax, ay, fw, min(full_card_h, H - ay)),
                 clickable=True,
@@ -411,12 +611,11 @@ def detect_board_state(
             )
         )
         bright_rects.append((next_id, ax, ay, fw, fh))
-        # Mask out bright face + green bottom lip so dark detector ignores bright cards completely
         lip_end = min(pf_bgr.shape[0], ry + full_card_h)
         bright_mask[ry:lip_end, rx:rx + fw] = 255
         next_id += 1
 
-    # 2. Tray slots (0..6) with exact cream-face snapping (scale-invariant match against playfield!)
+    # 2. Tray slots (0..6) with exact cream-face snapping
     tray_types: List[int] = []
     slot_occ: List[bool] = []
     for s_rect in refined_layout.slot_rects:
@@ -431,22 +630,11 @@ def detect_board_state(
         else:
             slot_occ.append(False)
 
-    # 3. Darkened (blocked) next-layer cards + blocker graph + deep-stack density bonus
+    # 3. Darkened (blocked) next-layer cards + blocker graph
     dark_count = 0
+    dark_px_map = None
     if detect_dark_peek and pf_bgr.size > 0 and len(bright_rects) > 0:
         dark_dets, dark_px_map = _detect_dark_cards_at_scale(pf_bgr, face_w, face_h, bright_mask)
-
-        # Boost depth_bonus for bright cards sitting directly atop darkened piles / striped stacks
-        for card in cards:
-            if card.rect is None:
-                continue
-            ax, ay, w, h = card.rect
-            lx, ly = ax - pf_x0, ay - pf_y0
-            pad = max(5, int(face_w * 0.25))
-            sy0, sy1 = max(0, ly - pad), min(pf_bgr.shape[0], ly + h + pad)
-            sx0, sx1 = max(0, lx - pad), min(pf_bgr.shape[1], lx + w + pad)
-            ring_dark = float(dark_px_map[sy0:sy1, sx0:sx1].mean()) if (sy1 > sy0 and sx1 > sx0) else 0.0
-            card.depth_bonus += min(2.2, ring_dark * 4.5)
 
         for rx, ry, det_sc in dark_dets:
             ax, ay = pf_x0 + rx, pf_y0 + ry
@@ -471,13 +659,12 @@ def detect_board_state(
                     face_patch, is_darkened=True, allow_create=False, face_only=True
                 )
 
-            zone = _classify_zone(ax + 0.5 * face_w, ay + 0.5 * face_h, refined_layout, face_w, face_h, all_bright_xs)
             cards.append(
                 CardNode(
                     card_id=next_id,
                     type_id=tid,
-                    zone=zone,
-                    depth_bonus=0.5 if zone == CardZone.MAIN else 0.0,
+                    zone=CardZone.MAIN,
+                    depth_bonus=0.5,
                     blockers=blockers,
                     rect=(ax, ay, face_w, min(full_card_h, H - ay)),
                     clickable=False,
@@ -486,6 +673,18 @@ def detect_board_state(
             )
             dark_count += 1
             next_id += 1
+
+    # 4. Dynamic '待消区 vs 资源区' classification!
+    _assign_dynamic_clear_vs_resource_zones(
+        cards=cards,
+        pf_bgr=pf_bgr,
+        bright_mask=bright_mask,
+        dark_px_map=dark_px_map,
+        layout=refined_layout,
+        pf_origin=(pf_x0, pf_y0),
+        face_w=face_w,
+        face_h=face_h,
+    )
 
     return DetectedBoardState(
         layout=refined_layout,

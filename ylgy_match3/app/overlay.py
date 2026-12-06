@@ -65,6 +65,7 @@ class Match3OverlayWindow(QWidget):
         self.overlay_visible: bool = True
         self.show_plan_chain: bool = True
         self.show_debug_clusters: bool = False
+        self.show_zone_roles: bool = False
         self._capture_excluded: bool = False
 
         self._pulse_phase: float = 0.0
@@ -174,6 +175,28 @@ class Match3OverlayWindow(QWidget):
         if self._state is None:
             return
 
+        # Optional Clear-Zone (待消区) vs Resource-Zone (资源区) live visualization
+        if self.show_zone_roles and not self.show_debug_clusters:
+            z_font = QFont("Microsoft YaHei UI", 7, QFont.Weight.Bold)
+            painter.setFont(z_font)
+            for card in self._state.cards:
+                if not card.clickable or card.rect is None:
+                    continue
+                cr = self._rect_p2l(*card.rect)
+                is_res = card.zone.is_resource
+                border_col = QColor(56, 189, 248, 190) if is_res else QColor(251, 146, 60, 175)
+                fill_col = QColor(14, 116, 144, 34) if is_res else QColor(234, 88, 12, 18)
+                painter.setPen(QPen(border_col, 1.8, Qt.PenStyle.DashLine if is_res else Qt.PenStyle.SolidLine))
+                painter.setBrush(fill_col)
+                painter.drawRoundedRect(cr, 4, 4)
+
+                tag_r = QRectF(cr.left() + 1, cr.bottom() - 14, 15, 13)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(14, 116, 144, 220) if is_res else QColor(194, 65, 12, 220))
+                painter.drawRoundedRect(tag_r, 3, 3)
+                painter.setPen(QColor(255, 255, 255))
+                painter.drawText(tag_r, Qt.AlignmentFlag.AlignCenter, "资" if is_res else "待")
+
         # Optional debug visualization of all detected bright/dark cards & cluster IDs
         if self.show_debug_clusters:
             dbg_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
@@ -183,16 +206,18 @@ class Match3OverlayWindow(QWidget):
                     continue
                 cr = self._rect_p2l(*card.rect)
                 if card.clickable:
+                    is_res = card.zone.is_resource
                     col = _CLUSTER_COLORS[(card.type_id - 1) % len(_CLUSTER_COLORS)] if card.type_id > 0 else QColor(200, 200, 200)
-                    painter.setPen(QPen(col, 1.5))
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(col, 1.8, Qt.PenStyle.DashLine if is_res else Qt.PenStyle.SolidLine))
+                    painter.setBrush(QColor(14, 116, 144, 28) if is_res else Qt.BrushStyle.NoBrush)
                     painter.drawRoundedRect(cr, 4, 4)
-                    badge = QRectF(cr.left() + 2, cr.top() + 2, 22, 14)
+                    badge = QRectF(cr.left() + 2, cr.top() + 2, 26, 14)
                     painter.setPen(Qt.PenStyle.NoPen)
-                    painter.setBrush(QColor(15, 23, 42, 205))
+                    painter.setBrush(QColor(14, 116, 144, 215) if is_res else QColor(15, 23, 42, 210))
                     painter.drawRoundedRect(badge, 3, 3)
                     painter.setPen(col)
-                    painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, f"T{card.type_id}")
+                    prefix = "资" if is_res else "T"
+                    painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, f"{prefix}{card.type_id}")
                 else:
                     painter.setPen(QPen(QColor(148, 163, 184, 110), 1.0, Qt.PenStyle.DotLine))
                     painter.setBrush(Qt.BrushStyle.NoBrush)

@@ -18,10 +18,15 @@ MAX_PLAN = 16
 
 
 class CardZone(IntEnum):
-    MAIN = 0
-    BUFFER = 1
-    BLIND_LEFT = 2
-    BLIND_RIGHT = 3
+    MAIN = 0         # 待消区 (active deep tower(s) to dig down first!)
+    BUFFER = 1       # 移出暂存资源区
+    BLIND_LEFT = 2   # 左盲盒资源区
+    BLIND_RIGHT = 3  # 右盲盒资源区
+    SHALLOW_RES = 4  # 动态浅层资源区 (flat/shallow cards kept as virtual extra tray slots!)
+
+    @property
+    def is_resource(self) -> bool:
+        return self != CardZone.MAIN
 
 
 class SolverActionKind(IntEnum):

@@ -290,13 +290,18 @@ class Match3ControlPanel(QWidget):
 
         # Options row
         opt_row = QHBoxLayout()
-        self._chk_follow = QCheckBox("⚡ 实时跟随刷新")
+        self._chk_follow = QCheckBox("⚡ 实时跟随")
         self._chk_follow.setChecked(False)
         self._chk_follow.toggled.connect(self._on_follow_toggled)
-        self._chk_debug = QCheckBox("🔢 显示识别分组")
+        self._chk_zones = QCheckBox("🛡 待消/资源区")
+        self._chk_zones.setChecked(True)
+        self._chk_zones.setToolTip("橙框[待]=动态待消区(优先削深层)，蓝虚框[资]=动态资源区(万不得已才用)")
+        self._chk_zones.toggled.connect(self._on_debug_toggled)
+        self._chk_debug = QCheckBox("🔢 图标分组")
         self._chk_debug.setChecked(False)
         self._chk_debug.toggled.connect(self._on_debug_toggled)
         opt_row.addWidget(self._chk_follow)
+        opt_row.addWidget(self._chk_zones)
         opt_row.addWidget(self._chk_debug)
         lay.addLayout(opt_row)
 
@@ -369,8 +374,9 @@ class Match3ControlPanel(QWidget):
         self._chk_prop_undo.setChecked(True)
         self._lbl_status.setText("已清空图标聚类库并重置本局道具次数（移出/洗牌/撤回各 1 次）")
 
-    def _on_debug_toggled(self, checked: bool) -> None:
-        self._overlay.show_debug_clusters = checked
+    def _on_debug_toggled(self, _checked: bool = False) -> None:
+        self._overlay.show_zone_roles = self._chk_zones.isChecked()
+        self._overlay.show_debug_clusters = self._chk_debug.isChecked()
         self._overlay.update()
 
     def _on_follow_toggled(self, checked: bool) -> None:
@@ -492,7 +498,7 @@ class Match3ControlPanel(QWidget):
         )
 
         props = self._current_props() if self._chk_auto_props.isChecked() else PropAvailability(False, False, False)
-        dec = decide_next_action(abs_state.cards, abs_state.tray_types, props=props, max_depth=9, beam_width=360, time_limit_ms=30)
+        dec = decide_next_action(abs_state.cards, abs_state.tray_types, props=props, max_depth=10, beam_width=340, time_limit_ms=35)
         self._apply_state_update(abs_state, dec)
         if self._chk_follow.isChecked() and not self.is_auto_playing():
             self._follow_timer.start()
@@ -527,12 +533,15 @@ class Match3ControlPanel(QWidget):
     def _apply_state_update(self, state: DetectedBoardState, dec: Optional[Match3Decision]) -> None:
         self._last_state = state
         self._last_decision = dec
+        self._overlay.show_zone_roles = self._chk_zones.isChecked()
         self._overlay.show_debug_clusters = self._chk_debug.isChecked()
         self._overlay.update_recommendation(state, dec)
 
+        n_clear = sum(1 for c in state.cards if c.clickable and not c.zone.is_resource)
+        n_res = sum(1 for c in state.cards if c.clickable and c.zone.is_resource)
         self._lbl_tray.setText(f"卡槽 {len(state.tray_types)} / 7")
         self._lbl_counts.setText(
-            f"亮牌 {state.bright_count} · 暗牌 {state.dark_count} · 图标 {self._icon_bank.num_types}类"
+            f"待消 {n_clear} · 资源 {n_res} · 暗牌 {state.dark_count} · {self._icon_bank.num_types}类"
         )
         if dec is None:
             if state.bright_count == 0 and len(state.tray_types) == 0:

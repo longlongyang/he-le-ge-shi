@@ -400,9 +400,9 @@ class Match3AutoPlayerWorker(QThread):
                 abs_state.cards,
                 abs_state.tray_types,
                 props=eff_props,
-                max_depth=9,
-                beam_width=360,
-                time_limit_ms=30,
+                max_depth=10,
+                beam_width=340,
+                time_limit_ms=35,
             )
             self.state_updated.emit(abs_state, dec)
 
