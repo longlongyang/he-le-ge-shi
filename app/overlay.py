@@ -39,6 +39,28 @@ if IS_WINDOWS:
     _SWP_NOSIZE = 0x0001
 
 
+def place_overlay(window: QWidget, rect: Tuple[int, int, int, int], visible: bool = True) -> bool:
+    """Position a click-through overlay in physical pixels, including mixed-DPI monitors."""
+    if not window.isVisible():
+        window.show()
+    hwnd = int(window.winId())
+    excluded = configure_overlay_window(hwnd, exclude_from_capture=True)
+    if IS_WINDOWS:
+        _user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        _user32.SetWindowPos(
+            ctypes.c_void_p(hwnd), _HWND_TOPMOST, *rect,
+            _SWP_NOACTIVATE | (_SWP_SHOWWINDOW if visible else 0),
+        )
+    else:
+        window.setGeometry(*rect)
+    window.setVisible(visible)
+    window.update()
+    return excluded
+
+
 class BoardOverlayWindow(QWidget):
     """Click-through transparent visual guidance layer aligned to the 16x10 board."""
 
@@ -97,39 +119,9 @@ class BoardOverlayWindow(QWidget):
         self._phys_origin = (ox, oy)
         self._phys_size = (max(64, ow), max(64, oh))
 
-        if not self.isVisible():
-            self.show()
-
-        hwnd = int(self.winId())
-        self._capture_excluded = configure_overlay_window(hwnd, exclude_from_capture=True)
-
-        if IS_WINDOWS:
-            _user32.SetWindowPos.argtypes = [
-                ctypes.c_void_p,
-                ctypes.c_void_p,
-                ctypes.c_int,
-                ctypes.c_int,
-                ctypes.c_int,
-                ctypes.c_int,
-                ctypes.c_uint,
-            ]
-            _user32.SetWindowPos(
-                ctypes.c_void_p(hwnd),
-                _HWND_TOPMOST,
-                ox,
-                oy,
-                self._phys_size[0],
-                self._phys_size[1],
-                _SWP_NOACTIVATE | (_SWP_SHOWWINDOW if self.overlay_visible else 0),
-            )
-        else:
-            self.setGeometry(ox, oy, self._phys_size[0], self._phys_size[1])
-
-        if self.overlay_visible:
-            self.show()
-        else:
-            self.hide()
-        self.update()
+        self._capture_excluded = place_overlay(
+            self, (ox, oy, *self._phys_size), self.overlay_visible
+        )
 
     def set_solution(
         self,
