@@ -1,6 +1,6 @@
 """
-Interactive full-screen region selector (F6) for manually calibrating the 16x10 board area.
-Displays a frozen screenshot of the desktop with live 16x10 grid lines preview while dragging,
+Interactive full-screen region selector (F6) for manually calibrating a board area.
+Displays a frozen screenshot of the desktop with live grid lines preview while dragging,
 and outputs exact physical screen coordinates (x, y, w, h).
 """
 from __future__ import annotations
@@ -30,8 +30,9 @@ class RegionSelectorOverlay(QWidget):
     region_selected = pyqtSignal(int, int, int, int)
     cancelled = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, rows=ROWS, cols=COLS, title="【合了个十】木质棋盘区域"):
         super().__init__(parent)
+        self._rows, self._cols, self._title = rows, cols, title
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -143,7 +144,7 @@ class RegionSelectorOverlay(QWidget):
         painter.drawText(
             banner,
             Qt.AlignmentFlag.AlignCenter,
-            "请按住左键框选【合了个十】木质棋盘区域  |  右键或 ESC 取消",
+            f"请按住左键框选{self._title}  |  右键或 ESC 取消",
         )
 
         if self._dragging:
@@ -160,14 +161,14 @@ class RegionSelectorOverlay(QWidget):
                 )
                 painter.drawPixmap(sel, self._bg_pixmap, src)
 
-                # Preview 16x10 grid lines inside selection
+                # Preview grid lines inside selection
                 grid_pen = QPen(QColor(56, 189, 248, 125), 1.0, Qt.PenStyle.DotLine)
                 painter.setPen(grid_pen)
-                for c in range(1, COLS):
-                    x = int(sel.left() + sel.width() * c / COLS)
+                for c in range(1, self._cols):
+                    x = int(sel.left() + sel.width() * c / self._cols)
                     painter.drawLine(x, sel.top(), x, sel.bottom())
-                for r in range(1, ROWS):
-                    y = int(sel.top() + sel.height() * r / ROWS)
+                for r in range(1, self._rows):
+                    y = int(sel.top() + sel.height() * r / self._rows)
                     painter.drawLine(sel.left(), y, sel.right(), y)
 
                 # Bright emerald border
