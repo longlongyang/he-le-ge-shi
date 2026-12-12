@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 350" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="a" x2="0" y2="1"><stop stop-color="#9575ef"/><stop offset="1" stop-color="#283477"/></linearGradient>
+    <linearGradient id="b" x2=".15" y2="1"><stop stop-color="#4649a4"/><stop offset="1" stop-color="#1a2459"/></linearGradient>
+    <linearGradient id="c" x2="0" y2="1"><stop stop-color="#253678"/><stop offset="1" stop-color="#101431"/></linearGradient>
+    <linearGradient id="d" x2=".24" y2="1"><stop stop-color="#9bfbff"/><stop offset=".4" stop-color="#4da4fc"/><stop offset="1" stop-color="#4332ac"/></linearGradient>
+    <g id="crystal">
+      <path d="M0 0 -17 -55 -10 -91 9 -69 14 -3Z" fill="url(#d)"/>
+      <path d="M-10 -91 -4 -61 -17 -55Z" fill="#b1f9ff"/>
+      <path d="M-10 -91 -4 -61 9 -69Z" fill="#6fd0f6"/>
+      <path d="M-4 -61 9 -69 14 -3 9 -3Z" fill="#3d3fa9" opacity=".65"/>
+    </g>
+    <g id="cluster"><use href="#crystal"/><use href="#crystal" transform="translate(-9 -6) rotate(-29) scale(.78)"/><use href="#crystal" transform="translate(6 1) rotate(39) scale(.7)"/></g>
+  </defs>
+  <path d="M0 175Q169 125 277 176T539 210Q889 151 1180 184T1600 112V350H0Z" fill="url(#a)" opacity=".4"/>
+  <path d="M0 125 101 149 204 203 277 196 359 207 446 255 688 230 946 288 1187 249 1280 193 1349 184 1388 162 1515 180 1600 133V350H0Z" fill="url(#b)"/>
+  <path d="M0 127 107 155 222 210 278 201 357 211 463 259 360 231 281 215 218 218 104 167Z" fill="#7068cf"/>
+  <path d="M1093 296 1262 198 1352 182 1396 158 1501 172 1600 134 1510 190 1404 174 1356 191 1273 211Z" fill="#6f67cc"/>
+  <use href="#cluster" transform="translate(105 202) rotate(-11) scale(1.22)"/>
+  <use href="#cluster" transform="translate(1410 279) scale(-1.18 1.18)"/>
+  <use href="#cluster" transform="translate(313 295) rotate(12) scale(.5)"/>
+  <path d="M0 161 128 193 217 266 320 285 454 319 691 345 1034 346 1177 327 1254 293 1404 260 1496 203 1600 183V350H0Z" fill="url(#c)"/>
+  <path d="M0 212 44 196 120 207 226 288 329 299 405 345 286 317 170 319 62 251ZM1403 271 1449 239 1523 205 1600 205 1600 283 1558 238 1485 261 1432 292 1294 332Z" fill="#121947" opacity=".7"/>
+  <path d="M0 295 75 273 219 338 416 350H0ZM1600 242 1558 255 1524 297 1468 287 1384 306 1271 350H1600Z" fill="#0e153a"/>
+</svg>

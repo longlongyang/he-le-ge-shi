@@ -1,9 +1,18 @@
-# 羊了个羊 · Windows 桌面悬浮助手
+# 羊了个羊桌面助手与原创游戏《星屿拾光》
 
 | 玩法 | 双击启动 | 命令行 |
 |---|---|---|
+| 星屿拾光 · 独立离线游戏 | [启动星屿拾光.bat](启动星屿拾光.bat) | 浏览器打开 [star-isles/index.html](star-isles/index.html) |
 | 搬了个砖 · 14 行 × 10 列图案配对 | [启动搬了个砖助手.bat](启动搬了个砖助手.bat) | `python -m ylgy_brick.main` |
 | 合了个十 / 干了个饭 · 16 行 × 10 列凑十 | [启动合了个十助手.bat](启动合了个十助手.bat) | `python -m app.main` |
+
+## 星屿拾光
+
+下载并解压仓库，双击 `启动星屿拾光.bat`，或在现代浏览器中打开 `star-isles/index.html`。游戏可离线运行，无需安装 Python、Node.js 或微信。点击顶部关卡名可切换六座星屿。浏览器允许本地存储时，每关自动保存进度。
+
+点击没有遮挡的亮牌，收集槽内三个相同图案会自动消除。第七张如果正好凑成三张，消除后还能继续。每局可以各用一次暂存、撤回和洗牌，提示不限次数。详见[发牌、提示与测试](star-isles/README.md)。
+
+## Windows 桌面悬浮助手
 
 两个助手共用全局快捷键，使用时请只打开一个。环境为 Windows 10/11 和 Python 3.10+，运行 `python -m pip install PyQt6 opencv-python numpy` 安装依赖。
 

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101334">
+  <title>星屿拾光 · 叠层三消</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <linearGradient id="gold" x2=".25" y2="1"><stop stop-color="#fff58b"/><stop offset=".5" stop-color="#ffcf38"/><stop offset="1" stop-color="#ff8b12"/></linearGradient>
+    <linearGradient id="aqua" x2=".4" y2="1"><stop stop-color="#81fcff"/><stop offset=".5" stop-color="#27dccd"/><stop offset="1" stop-color="#048cbf"/></linearGradient>
+    <linearGradient id="pink" x2="0" y2="1"><stop stop-color="#fface9"/><stop offset="1" stop-color="#f3359b"/></linearGradient>
+    <linearGradient id="violet" x2=".4" y2="1"><stop stop-color="#e0b8ff"/><stop offset=".6" stop-color="#a475ff"/><stop offset="1" stop-color="#7240e9"/></linearGradient>
+    <linearGradient id="lime" x2=".25" y2="1"><stop stop-color="#dcff8b"/><stop offset="1" stop-color="#58d75a"/></linearGradient>
+    <linearGradient id="red" x2=".2" y2="1"><stop stop-color="#ff9b70"/><stop offset="1" stop-color="#fa3e4e"/></linearGradient>
+    <linearGradient id="blue" x2=".25" y2="1"><stop stop-color="#89ecff"/><stop offset=".65" stop-color="#3eacff"/><stop offset="1" stop-color="#3661ec"/></linearGradient>
+    <path id="sparkle" d="M0 -10Q1 -1 8 0Q1 1 0 10Q-1 1 -8 0Q-1 -1 0 -10Z"/>
+    <path id="star" d="M28 8Q32 1 36 8L43 21L56 23Q64 24 58 31L48 41L50 55Q51 62 44 59L32 52L19 59Q12 62 14 54L16 41L6 31Q0 24 8 23L22 21Z"/>
+    <symbol id="i0" viewBox="0 0 64 64">
+      <use href="#star" fill="url(#gold)" stroke="#b86023" stroke-width="3.2"/>
+      <path fill="#ff951d" d="M8 27 32 34 18 41ZM32 34 45 39 48 56ZM32 34 42 23 55 25Z"/>
+      <path fill="#ffec70" d="M32 9V34L23 22ZM32 34V50L16 57Z"/>
+      <path d="M12 27 24 25 30 14" fill="none" stroke="#fffad5" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+    </symbol>
+    <symbol id="i1" viewBox="0 0 64 64">
+      <g transform="rotate(-26 32 32)" stroke-linecap="round">
+        <circle cx="32" cy="32" r="21" fill="url(#aqua)" stroke="#13648b" stroke-width="3"/>
+        <path d="M13 29Q28 34 51 27M18 44Q33 48 45 43" stroke="#008cb2" opacity=".6" stroke-width="5" fill="none"/>
+        <path d="M21 19Q29 14 37 16" fill="none" stroke="#e1ffff" stroke-width="4"/>
+        <path d="M12 24C-11 29 0 41 32 41S75 29 52 24L53 30Q70 35 32 35T11 30Z" fill="#ffe077" stroke="#90622c" stroke-width="2.4"/>
+      </g>
+    </symbol>
+    <symbol id="i2" viewBox="0 0 64 64">
+      <g transform="rotate(40 32 32)" stroke="#823450" stroke-width="2.8" stroke-linejoin="round">
+        <path d="M24 45Q24 55 32 62Q41 55 40 45" fill="url(#gold)" stroke="#dd771c"/>
+        <path d="M32 24Q12 26 12 48L24 42H40L52 48Q52 26 32 24Z" fill="url(#red)"/>
+        <path d="M32 2Q14 16 22 44H42Q50 16 32 2Z" fill="#fff5dd" stroke="#424271"/>
+        <path d="M32 4Q43 16 39 43H42Q48 19 32 4Z" fill="#ffcfbf" stroke="none"/>
+        <path d="M32 2Q25 7 22 17H42Q39 7 32 2Z" fill="url(#red)"/>
+        <circle cx="32" cy="28" r="6" fill="url(#blue)" stroke="#36446e"/>
+        <path d="M29 27 31 25" stroke="white" stroke-linecap="round"/>
+        <rect x="23" y="42" width="18" height="5" rx="2" fill="#f64547"/>
+      </g>
+    </symbol>
+    <symbol id="i3" viewBox="0 0 64 64">
+      <path d="M36 6C8 4 -3 41 22 55C36 63 53 55 58 43C59 40 57 39 54 40C34 48 19 23 37 10Q41 7 36 6Z" fill="url(#violet)" stroke="#6741ae" stroke-width="3"/>
+      <path d="M13 32Q12 18 25 13" fill="none" stroke="#f5ddff" stroke-width="4" stroke-linecap="round"/>
+      <path d="M19 48Q33 55 47 44L55 43Q42 64 19 48" fill="#7742da"/>
+      <use href="#sparkle" transform="translate(47 20) scale(1.2)" fill="url(#gold)" stroke="#e98820" stroke-width="1.5"/>
+      <circle cx="37" cy="30" r="3" fill="#fba725"/>
+    </symbol>
+    <symbol id="i4" viewBox="0 0 64 64">
+      <g transform="rotate(16 32 32)" stroke="#77328c" stroke-width="3">
+        <ellipse cx="32" cy="40" rx="17" ry="12" fill="#ac74eb"/>
+        <ellipse cx="32" cy="35" rx="29" ry="10" fill="url(#pink)"/>
+        <path d="M16 29C17 3 47 3 48 29Q32 35 16 29Z" fill="url(#blue)" stroke="#474386"/>
+        <path d="M22 24Q23 17 30 16" fill="none" stroke="#f4ffff" stroke-linecap="round" stroke-width="4"/>
+        <g fill="#fff77a" stroke="none"><circle cx="32" cy="38" r="3"/><circle cx="16" cy="36" r="2.6"/><circle cx="48" cy="36" r="2.6"/></g>
+      </g>
+    </symbol>
+    <symbol id="i5" viewBox="0 0 64 64">
+      <g stroke="#27745d" stroke-width="3">
+        <path d="M20 25 15 12M44 25 49 12" stroke-width="4"/>
+        <circle cx="14" cy="11" r="5" fill="#adf04f"/><circle cx="50" cy="11" r="5" fill="#adf04f"/>
+        <path d="M32 17C7 17 1 44 16 51Q32 60 48 51C63 44 57 17 32 17Z" fill="url(#lime)"/>
+      </g>
+      <path d="M15 34Q18 25 26 24" fill="none" stroke="#f2ffbd" stroke-width="3.5" stroke-linecap="round"/>
+      <g fill="#194556"><ellipse cx="23" cy="36" rx="4" ry="5.5"/><ellipse cx="41" cy="36" rx="4" ry="5.5"/></g>
+      <path d="M28 43Q32 48 36 43" fill="none" stroke="#194556" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M14 43H18M46 43H50" stroke="#ff9b8b" stroke-linecap="round" stroke-width="4"/>
+    </symbol>
+    <symbol id="i6" viewBox="0 0 64 64">
+      <path d="M32 57Q4 40 5 23C6 7 23 5 32 17C41 5 58 7 59 23Q60 40 32 57Z" fill="url(#red)" stroke="#b12c54" stroke-width="3"/>
+      <path d="M12 24Q13 15 22 16" stroke="white" stroke-width="4" stroke-linecap="round" fill="none"/>
+      <path d="M23 48Q46 45 56 24Q56 38 32 55Z" fill="#e72954"/>
+    </symbol>
+    <symbol id="i7" viewBox="0 0 64 64">
+      <path d="M4 25 16 10H48L60 25 32 57Z" fill="url(#blue)" stroke="#2a4baf" stroke-width="3" stroke-linejoin="round"/>
+      <path d="M16 12 21 25 32 12 43 25 48 12ZM21 25 32 53 43 25Z" fill="#b1f6ff"/>
+      <path d="M6 25H58M16 12 32 54 48 12" stroke="#285adb" stroke-width="2" fill="none"/>
+      <use href="#sparkle" transform="translate(21 24) scale(1.1)" fill="white"/>
+    </symbol>
+    <symbol id="i8" viewBox="0 0 64 64">
+      <path d="M12 28 45 5 40 21 61 10 48 32 58 31 35 53Z" fill="url(#gold)" stroke="#e16816" stroke-width="3" stroke-linejoin="round"/>
+      <circle cx="24" cy="41" r="18" fill="url(#red)" stroke="#963b44" stroke-width="3"/>
+      <path d="M11 40Q11 33 19 29" stroke="#ffecbd" stroke-width="4" stroke-linecap="round" fill="none"/>
+      <circle cx="30" cy="46" r="6" fill="#bd4250"/><circle cx="21" cy="36" r="3" fill="#bd4250"/>
+    </symbol>
+    <symbol id="i9" viewBox="0 0 64 64">
+      <path d="M32 3V61M3 32H61M11 11 53 53M11 53 53 11" stroke="#f68325" stroke-width="6" stroke-linecap="round"/>
+      <circle cx="32" cy="32" r="21" fill="url(#gold)" stroke="#e36f1a" stroke-width="3"/>
+      <path d="M17 30Q18 19 29 17" stroke="#fffbc7" stroke-width="4" stroke-linecap="round" fill="none"/>
+      <path d="M22 31V34M42 31V34M28 39Q32 43 36 39" stroke="#924422" stroke-width="3" stroke-linecap="round" fill="none"/>
+    </symbol>
+    <symbol id="i10" viewBox="0 0 64 64">
+      <g transform="rotate(-35 32 32)" stroke-linejoin="round" stroke="#354684" stroke-width="2.8">
+        <path d="M3 33H61" stroke-width="6"/>
+        <rect x="3" y="21" width="14" height="24" rx="3" fill="url(#blue)"/><rect x="47" y="21" width="14" height="24" rx="3" fill="url(#blue)"/>
+        <path d="M3 33H17M47 33H61M10 21V45M54 21V45" stroke-width="1.5"/>
+        <rect x="22" y="20" width="20" height="29" rx="5" fill="url(#gold)"/>
+        <path d="M18 12H46Q32 33 18 12Z" fill="#ccc5ff"/><circle cx="32" cy="7" r="3.5" fill="#fd6f74"/>
+      </g>
+    </symbol>
+    <symbol id="i11" viewBox="0 0 64 64">
+      <path d="M32 14C18 -6 8 12 15 22C-5 21 3 43 15 40C3 56 26 63 32 49C38 63 61 56 49 40C61 43 69 21 49 22C56 12 46 -6 32 14Z" fill="url(#pink)" stroke="#b33783" stroke-width="3"/>
+      <circle cx="32" cy="32" r="12" fill="url(#gold)" stroke="#cb6721" stroke-width="3"/>
+      <circle cx="28" cy="28" r="3.5" fill="#fff6af"/>
+    </symbol>
+    <symbol id="i12" viewBox="0 0 64 64">
+      <path d="M24 14V24C0 33 9 59 32 59S64 33 40 24V14Z" fill="#f1ddff" stroke="#554391" stroke-width="3"/>
+      <path d="M15 38Q23 30 32 36T49 36C56 62 10 61 15 38" fill="url(#violet)"/>
+      <rect x="20" y="8" width="24" height="10" rx="3" fill="url(#gold)" stroke="#91463a" stroke-width="3"/>
+      <circle cx="26" cy="42" r="4" fill="white"/><circle cx="37" cy="48" r="2.5" fill="white"/>
+      <use href="#sparkle" transform="translate(51 19) scale(.9)" fill="#cd5bda"/>
+    </symbol>
+    <symbol id="i13" viewBox="0 0 64 64">
+      <circle cx="32" cy="32" r="26" fill="url(#blue)" stroke="#144e9f" stroke-width="3"/>
+      <path d="M10 24Q14 12 26 10L37 17 31 25 20 24 19 31ZM34 55 26 49 26 42 19 37 26 31 44 37ZM53 19 43 20 40 27 53 36 56 33Z" fill="#86ed77" stroke="#219985" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M13 25Q15 15 27 12" stroke="#dcffff" stroke-width="4" stroke-linecap="round" fill="none"/>
+    </symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9H7L12 4V20L7 15H3ZM16 8Q20 12 16 16M19 4Q26 12 19 20"/></symbol>
+    <symbol id="mute" viewBox="0 0 24 24"><path d="M3 9H7L12 4V20L7 15H3ZM16 9 22 15M22 9 16 15"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><path d="M7 8C7 1 18 2 17 8C17 12 12 11 12 15M12 19V19.5"/></symbol>
+    <symbol id="restart" viewBox="0 0 24 24"><path d="M4 10A8.5 8.5 0 1 1 5 17M4 4V10H10"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5 19 19M19 5 5 19"/></symbol>
+    <symbol id="hold" viewBox="0 0 32 32"><path d="M5 19V24Q5 27 8 27H24Q27 27 27 24V19M16 21V5M8 13 16 5 24 13"/></symbol>
+    <symbol id="undo" viewBox="0 0 32 32"><path d="M12 5 4 13 12 21M5 13H17C27 13 29 21 26 27"/></symbol>
+    <symbol id="shuffle" viewBox="0 0 32 32"><path d="M4 8C15 8 15 24 25 24H28M4 24Q9 24 12 20M20 11Q22 8 28 8M23 3 28 8 23 13M23 19 28 24 23 29"/></symbol>
+    <symbol id="hint" viewBox="0 0 32 32"><path d="M12 22C12 17 7 17 7 11A9 9 0 0 1 25 11C25 17 20 17 20 22ZM13 27H19M15 30H17M16 22V14M13 11 16 14 19 11"/></symbol>
+  </defs>
+</svg>
+<div class="sky" aria-hidden="true">
+  <div id="stars"></div>
+  <div class="meteor"></div>
+  <img src="planet.svg" class="planet" alt="">
+  <img src="pilot.svg" class="pilot" alt="">
+  <img src="horizon.svg" class="horizon" alt="">
+</div>
+<header>
+  <div class="brand"><svg aria-hidden="true"><use href="#i1"/></svg>星屿拾光</div>
+  <nav aria-label="游戏选项">
+    <button id="audio" aria-label="关闭声音" title="关闭声音"><svg class="line"><use href="#sound"/></svg></button>
+    <button id="reset" title="重新开始" aria-label="重新开始"><svg class="line"><use href="#restart"/></svg></button>
+    <button id="helpBtn" title="玩法说明" aria-label="玩法说明"><svg class="line"><use href="#help"/></svg></button>
+  </nav>
+</header>
+<main>
+  <section class="level">
+    <button id="levelBtn" aria-label="选择关卡"><span id="number"></span><span id="name"></span><svg class="line"><use href="#down"/></svg></button>
+    <div class="meter"><svg><use href="#i0"/></svg><progress aria-label="消除进度" value="0" max="45"></progress><span id="progress"></span></div>
+  </section>
+  <div class="board-wrap">
+    <div id="board" role="group" aria-label="叠层棋盘"></div>
+  </div>
+  <div class="message-area">
+    <span id="message" role="status" aria-live="polite"></span>
+    <div id="shelf" role="group" aria-label="暂存牌" hidden></div>
+  </div>
+  <section id="tray" aria-label="七格收集槽"></section>
+  <div id="tools" role="group" aria-label="道具">
+    <button data-action="hold" title="暂存最左边的三张牌"><span><svg class="line"><use href="#hold"/></svg><b>1</b></span>暂存</button>
+    <button data-action="undo" title="撤回上一次取牌"><span><svg class="line"><use href="#undo"/></svg><b>1</b></span>撤回</button>
+    <button data-action="shuffle" title="保留槽内牌，重排剩余牌"><span><svg class="line"><use href="#shuffle"/></svg><b>1</b></span>洗牌</button>
+    <button data-action="hint" title="寻找可通关的下一步"><span><svg class="line"><use href="#hint"/></svg></span>提示</button>
+  </div>
+</main>
+<dialog id="modal" aria-labelledby="modalTitle">
+  <button id="closeBtn" aria-label="关闭"><svg class="line"><use href="#close"/></svg></button>
+  <div id="modalArt"></div>
+  <h2 id="modalTitle"></h2>
+  <div id="modalText"></div>
+  <div id="options"></div>
+</dialog>
+<script src="engine.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
